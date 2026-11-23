@@ -1,3 +1,4 @@
+import { IconArrowLeft, IconArrowRight } from "@pierre/icons/beta";
 // Written in ASD-STE100 style: one instruction per sentence, active voice, simple tenses, one word for one thing.
 // A step: optional condition, the action, then where to go next (omitted = the next step).
 type Step = { if?: string; text?: string; go?: number | "stop" };
@@ -144,7 +145,7 @@ export function Algorithms({ slug }: { slug: string }) {
   return (
     <div className="algos">
       <nav className="algo-nav">
-        <a href="#" className="link-btn">← Trainer</a>
+        <a href="#" className="link-btn"><IconArrowLeft size={12} /> Trainer</a>
         <div className="tabs" role="tablist">
           {ALGOS.map((x) => (
             <a key={x.slug} role="tab" aria-selected={x === a} className={x === a ? "tab on" : "tab"} href={`#algorithms/${x.slug}`}>{name(x)}</a>
@@ -179,8 +180,8 @@ export function Algorithms({ slug }: { slug: string }) {
           ))}
           {a.note && <p className="note">{a.note}</p>}
           <div className="pager">
-            {prev ? <a className="link-btn" href={`#algorithms/${prev.slug}`}>← {name(prev)}</a> : <span />}
-            {next && <a className="link-btn" href={`#algorithms/${next.slug}`}>{name(next)} →</a>}
+            {prev ? <a className="link-btn" href={`#algorithms/${prev.slug}`}><IconArrowLeft size={12} /> {name(prev)}</a> : <span />}
+            {next && <a className="link-btn" href={`#algorithms/${next.slug}`}>{name(next)} <IconArrowRight size={12} /></a>}
           </div>
         </article>
         <aside className="terms">

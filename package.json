@@ -9,6 +9,7 @@
     "lint:ui": "lintapple http://localhost:3000/ --ready .app; a=$?; lintapple 'http://localhost:3000/#algorithms' --ready .algos; b=$?; exit $((a > b ? a : b))"
   },
   "dependencies": {
+    "@pierre/icons": "^2.0.0-beta.6",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

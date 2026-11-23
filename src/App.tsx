@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { IconArrowDown, IconArrowUp, IconArrows, IconCheck, IconCircleFill, IconPlus, IconX } from "@pierre/icons/beta";
 import { Algorithms } from "./Algorithms";
 import {
   type Cfg, type Node, type Op, type Variant, check, clone, collapseRoot, empty, fmt, follow, isLeaf, keysOf, manual, minKeys, nodeAt, rebuild, shape, trace,
@@ -106,6 +107,20 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
   const byId = new Map(boxes.map((b) => [b.node.id, b]));
   const leaves = boxes.filter((b) => isLeaf(b.node)); // left to right: layout places nodes in preorder
   let loops = 0;
+  // a leaf's pointer starts at the middle of its right edge, where the drag dot sits
+  const dot = (b: Box) => ({ x: b.x + b.w, y: b.y + CH / 2 });
+  /** The pointer from leaf b to leaf t: straight to the neighbor in the same row, else a loop (in `lane`) under the nodes in between. m: its middle. */
+  const route = (b: Box, t: Box, lane: number) => {
+    const { x: x1, y: y1 } = dot(b), x2 = t.x - 1, y2 = t.y + CH / 2;
+    if (x2 > x1 && t.y === b.y && !boxes.some((o) => o.y === b.y && o.x > b.x && o.x < t.x))
+      return { d: `M${x1},${y1}L${x2},${y2}`, mx: (x1 + x2) / 2, my: y1, loop: false };
+    const r = 10, ax = x1 + 14, bx = x2 - 14, s = bx >= ax ? 1 : -1;
+    const yb = Math.max(b.y, t.y) + CH + 18 + 8 * lane; // lanes stack so two loops never share a line
+    const d = `M${x1},${y1}H${ax - r}Q${ax},${y1} ${ax},${y1 + r}V${yb - r}Q${ax},${yb} ${ax + s * r},${yb}H${bx - s * r}Q${bx},${yb} ${bx},${yb - r}V${y2 + r}Q${bx},${y2} ${bx + r},${y2}H${x2}`;
+    return { d, mx: (ax + bx) / 2, my: yb, loop: true };
+  };
+  // the leaf a dragged pointer would land on (with some slack around it), never its own leaf
+  const leafAt = (d: Drag) => leaves.find((b) => b.path.join() !== d.path.join() && d.x >= b.x - 10 && d.x <= b.x + b.w + 10 && d.y >= b.y - 10 && d.y <= b.y + CH + 10);
 
   const pt = (e: React.PointerEvent) => {
     const r = svg.current!.getBoundingClientRect();
@@ -114,6 +129,7 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
   const grab = (e: React.PointerEvent, type: Drag["type"], path: number[], k: number) => {
     if (!edit) return;
     e.stopPropagation();
+    e.preventDefault(); // no text selection while dragging
     const p = pt(e);
     setDrag({ type, path, k, x0: p.x, y0: p.y, ...p, on: false });
   };
@@ -129,9 +145,9 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
     setDrag(null);
     if (!d || !edit) return;
     if (d.type === "link") {
-      const t = boxes.find((b) => isLeaf(b.node) && d.x >= b.x && d.x <= b.x + b.w && d.y >= b.y - 8 && d.y <= b.y + CH + 8);
+      const t = d.on ? leafAt(d) : undefined;
       // click on the dot, or drop on nothing = clear the pointer
-      edit((r) => manual.link(r, d.path, d.on && t && t.path.join() !== d.path.join() ? t.node.id : undefined));
+      edit((r) => manual.link(r, d.path, t?.node.id));
       return;
     }
     if (!d.on) return;
@@ -162,6 +178,9 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
     else if (!above && top + CH + 40 > view.bottom) above = true;
   }
   const tb = typing && boxes.find((b) => b.path.join() === typing.path.join());
+  // dragging a pointer: it snaps to the leaf under the cursor and shows the arrow it will make
+  const linkFrom = drag?.type === "link" && drag.on ? boxes.find((b) => b.path.join() === drag.path.join()) : undefined;
+  const linkTo = linkFrom && leafAt(drag!);
 
   return (
     <div className="canvas" style={{ width: w, height: h, "--w": w } as React.CSSProperties}>
@@ -179,19 +198,26 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
         {edges.map((e, i) => <line key={i} {...e} className="edge" />)}
         {plus &&
           leaves.filter((b) => b.node.next !== undefined).map((b) => {
-            const x1 = b.x + b.w + 6, y1 = b.y + CH / 2, t = byId.get(b.node.next!);
+            const { x: x1, y: y1 } = dot(b), t = byId.get(b.node.next!);
             if (!t) return <g key={`p${b.node.id}`} className="dangling"><line x1={x1} y1={y1} x2={x1 + 16} y2={y1} /><text x={x1 + 22} y={y1}>?</text></g>;
-            const x2 = t.x - 1, y2 = t.y + CH / 2;
-            // straight only to the neighbor in the same row; anything else loops under the nodes it would cross
-            const clear = x2 > x1 && t.y === b.y && !boxes.some((o) => o.y === b.y && o.x > b.x && o.x < t.x);
-            let d = `M${x1},${y1}L${x2},${y2}`;
-            if (!clear) {
-              const r = 10, ax = x1 + 14, bx = x2 - 14, s = bx >= ax ? 1 : -1;
-              const yb = Math.max(b.y, t.y) + CH + 18 + 8 * loops++; // stacked so two loops never share a line
-              d = `M${x1},${y1}H${ax - r}Q${ax},${y1} ${ax},${y1 + r}V${yb - r}Q${ax},${yb} ${ax + s * r},${yb}H${bx - s * r}Q${bx},${yb} ${bx},${yb - r}V${y2 + r}Q${bx},${y2} ${bx + r},${y2}H${x2}`;
-            }
+            const { d, mx, my, loop } = route(b, t, loops); // m: middle of the arrow, where × sits
+            if (loop) loops++;
             const ok = leaves[leaves.indexOf(b) + 1] === t;
-            return <path key={`p${b.node.id}`} d={d} className={ok ? "link ok" : "link bad"} markerEnd={ok ? "url(#arrow-ok)" : "url(#arrow-bad)"} />;
+            return (
+              <g key={`p${b.node.id}`} className="ptr">
+                <path d={d} className={ok ? "link ok" : "link bad"} markerEnd={ok ? "url(#arrow-ok)" : "url(#arrow-bad)"} />
+                {edit && (
+                  <>
+                    <path d={d} className="ptr-hit" />
+                    <g className="x unlink" onClick={() => edit((r) => manual.link(r, b.path, undefined))}>
+                      <title>Remove this pointer</title>
+                      <circle cx={mx} cy={my} r={8} />
+                      <IconX size={12} x={mx - 6} y={my - 6} />
+                    </g>
+                  </>
+                )}
+              </g>
+            );
           })}
         {boxes.map((b) => {
           const n = b.node, id = b.path.join(".");
@@ -204,7 +230,7 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
           const col = (i: number) => b.x + NP + i * CW;
           const editing = (i: number) => !!typing?.replace && typing.path.join() === b.path.join() && typing.at === i;
           return (
-            <g key={id} data-keys={fmt(n)} className={`node${isLeaf(n) ? " leaf" : ""}${bad ? " over" : low ? " under" : ""}${focus === fmt(n) ? " focus" : ""}`}>
+            <g key={id} data-keys={fmt(n)} className={`node${isLeaf(n) ? " leaf" : ""}${bad ? " over" : low ? " under" : ""}${focus === fmt(n) || linkTo === b ? " focus" : ""}`}>
               <rect className="box" x={b.x} y={b.y} width={b.w} height={CH} rx={8} />
               {n.keys.length === 0 && (
                 <g className={edit ? "cell click" : "cell"} onClick={() => edit && setTyping({ path: b.path, at: 0, replace: false })}>
@@ -222,8 +248,8 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
                   {edit && (
                     <g className="x" onPointerDown={(e) => e.stopPropagation()} onClick={() => edit((r) => manual.deleteKey(r, b.path, i), { type: "delete", key: k })}>
                       <title>Remove {k}</title>
-                      <circle cx={col(i + 1) - 4} cy={b.y - 7} r={7} />
-                      <text x={col(i + 1) - 4} y={b.y - 7}>×</text>
+                      <circle cx={col(i + 1) - 10} cy={b.y + 11} r={7} />
+                      <IconX size={12} x={col(i + 1) - 16} y={b.y + 5} />
                     </g>
                   )}
                 </g>
@@ -234,18 +260,20 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
                     <title>Add a key here</title>
                     <rect x={col(j) - 8} y={b.y + 6} width={16} height={CH - 12} />
                     <circle cx={col(j)} cy={b.y + CH / 2} r={8} />
-                    <text x={col(j)} y={b.y + CH / 2}>+</text>
+                    <IconPlus size={12} x={col(j) - 6} y={b.y + CH / 2 - 6} />
                   </g>
                 ))}
               {edit && plus && isLeaf(n) && (
-                <circle className={n.next === undefined ? "handle" : "handle set"} cx={b.x + b.w + 6} cy={b.y + CH / 2} r={5} onPointerDown={(e) => grab(e, "link", b.path, 0)}>
+                <circle className={n.next === undefined ? "handle" : "handle set"} cx={dot(b).x} cy={dot(b).y} r={5} onPointerDown={(e) => grab(e, "link", b.path, 0)}>
                   <title>Drag onto the next leaf to set the pointer. Click to clear it.</title>
                 </circle>
               )}
             </g>
           );
         })}
-        {drag?.on && drag.type === "link" && <line className="link pending" x1={drag.x0} y1={drag.y0} x2={drag.x} y2={drag.y} markerEnd="url(#arrow)" />}
+        {linkFrom && (linkTo
+          ? <path className="link pending" d={route(linkFrom, linkTo, loops).d} markerEnd="url(#arrow)" />
+          : <line className="link pending" x1={dot(linkFrom).x} y1={dot(linkFrom).y} x2={drag!.x} y2={drag!.y} markerEnd="url(#arrow)" />)}
         {drag?.on && drag.type === "key" && (
           <g className="ghost">
             <rect x={drag.x - CW / 2} y={drag.y - CH / 2} width={CW} height={CH} rx={8} />
@@ -303,9 +331,7 @@ function Solution({ base, vs, pick, cfg, task }: { base: Node; vs: Variant[]; pi
         <h3>Solution</h3>
         <b className="sol-task">{task}</b>
         <button className="icon-btn" onClick={() => setBig(!big)} aria-label={big ? "Close" : "Expand"} title={big ? "Close (Esc)" : "Expand"}>
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <path d={big ? "M4 4l8 8M12 4l-8 8" : "M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9"} />
-          </svg>
+          {big ? <IconX aria-hidden /> : <IconArrows aria-hidden />}
         </button>
       </div>
       {uniq.length > 1 && (
@@ -388,7 +414,7 @@ function Trainer() {
     setUndo((u) => [...u, work]); setRedo([]); setWork(next); setMsg(""); setHint(false); setFocus(null); setDone("");
     if (o && check(base, next, o, cfg).status === "correct") {
       setBase(next); setOp(null); setUndo([]); setRedo([]); setShowSol(false);
-      setDone(`✓ ${verb(o)} ${o.key} is correct.`);
+      setDone(`${verb(o)} ${o.key} is correct.`);
     }
   };
   const edit: Edit = (fn, intent) => {
@@ -428,7 +454,7 @@ function Trainer() {
     setMsg(""); setHint(false); setFocus(null); setDone("");
     if (check(base, pick.tree, pick.op, cfg).status === "correct") {
       setBase(pick.tree); setOp(null); setUndo([]);
-      setDone(`✓ Inserted ${pick.op.key}. Its leaf had room, so nothing else to do.`);
+      setDone(`Inserted ${pick.op.key}. Its leaf had room, so nothing else to do.`);
     }
   };
 
@@ -483,17 +509,17 @@ function Trainer() {
               <>
                 <b className="task">{verb(op)} {op.key}</b>
                 {pos && <span className="progress">Step {pos.done} of {pos.total} done</span>}
-                {done && <span className="ok small">{done}</span>}
+                {done && <span className="ok small"><IconCheck size={12} /> {done}</span>}
               </>
             ) : (
-              <span className="ok">{done}</span>
+              <span className="ok"><IconCheck /> {done}</span>
             )}
           </div>
         )}
         {op && (
           <div className="status-row">
             {pos && (pos.last
-              ? <span className="ok">✓ Correct so far. Your last step: <Refs text={pos.last} focus={setFocus} /></span>
+              ? <span className="ok"><IconCheck /> Correct so far. Your last step: <Refs text={pos.last} focus={setFocus} /></span>
               : <span>Do the first step of the algorithm on the tree below.</span>)}
             {next && (hint
               ? <span className="hint">Next step: <Refs text={next} focus={setFocus} /></span>
@@ -504,7 +530,7 @@ function Trainer() {
         {errors.length > 0 && (
           <div className="errors">
             <p className="errors-title">Errors</p>
-            <ul>{errors.map((e, i) => <li key={i}><Refs text={e} focus={setFocus} /></li>)}</ul>
+            <ul>{errors.map((e, i) => <li key={i}><IconX color="var(--bad)" /><span><Refs text={e} focus={setFocus} /></span></li>)}</ul>
           </div>
         )}
       </div>
@@ -517,10 +543,10 @@ function Trainer() {
       </div>
       <ul className="gestures">
         <li className="gestures-title">How to edit</li>
-        <li title="Drag a key up to split its node at that key"><kbd>drag key ↑</kbd> split</li>
-        <li title="Drag a parent key down to merge the two children next to it"><kbd>drag key ↓</kbd> merge</li>
+        <li title="Drag a key up to split its node at that key"><kbd>drag key <IconArrowUp size={12} /></kbd> split</li>
+        <li title="Drag a parent key down to merge the two children next to it"><kbd>drag key <IconArrowDown size={12} /></kbd> merge</li>
         <li title="Drag the first key left, or the last key right. It moves into the neighbor node through the parent."><kbd>drag end key sideways</kbd> borrow into the neighbor</li>
-        {cfg.kind === "bplus" && <li title="Each leaf has a dot on its right. Drag it onto the next leaf. Click the dot to clear the pointer."><kbd>drag ● onto next leaf</kbd> set leaf pointer</li>}
+        {cfg.kind === "bplus" && <li title="Each leaf has a dot on its right. Drag it onto the next leaf. Click the dot to clear the pointer."><kbd>drag <IconCircleFill size={12} color="var(--accent)" /> onto next leaf</kbd> set leaf pointer</li>}
       </ul>
     </div>
   );
