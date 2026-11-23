@@ -12,6 +12,14 @@ const TERMS: Record<string, string> = {
   Separator: "A key in an internal node. It divides the keys of the child on its left from the keys of the child on its right.",
   Sibling: "A node next to this node, below the same parent.",
   "Leaf pointer": "Each leaf points to the next leaf on its right. The last leaf points to nothing.",
+  "Line pointer": "A 4-byte entry in the array after the page header. It holds the offset and length of one tuple, and a state: normal, dead, or unused. Its item number is its place in the array, from 1.",
+  "Free space": "The bytes between lower and upper. A new line pointer uses bytes at its start. A new tuple uses bytes at its end.",
+  Lower: "The offset where the line pointer array ends. The free space starts here.",
+  Upper: "The offset where the tuples start. The free space ends here.",
+  "Tuple ID": "The address of a row: a page number and an item number, for example (0, 2). Index entries hold tuple IDs. Postgres calls it ctid.",
+  Xmax: "A field in the tuple header. It holds the ID of the transaction that deleted the tuple. Zero means that no transaction deleted it.",
+  Alignment: "A column starts at a multiple of its alignment: 4 for int4, 8 for int8. A short text value has a 1-byte length header and needs no alignment. The padding bytes are zeros.",
+  "Dead tuple": "A deleted tuple that no transaction can see. VACUUM can remove it.",
 };
 
 const ALGOS: Algo[] = [
@@ -127,6 +135,63 @@ const ALGOS: Algo[] = [
     ],
     note: "A separator can keep the value of a removed key. Searches still find the correct leaf. You can replace that separator with the smallest key on its right. Both results are correct.",
   },
+  {
+    slug: "heap-insert", kind: "Heap page", op: "Insert",
+    summary: "Find a line pointer and enough free space. Write the tuple at the end of the free space, then point the line pointer at it.",
+    terms: ["Alignment", "Line pointer", "Free space", "Lower", "Upper"],
+    phases: [
+      { title: "Check the space", steps: [
+        { text: "Build the tuple: the 24-byte header, then the columns in order. Before each column, add zero bytes until its offset is a multiple of its alignment." },
+        { text: "Round the size of the tuple up to a multiple of 8." },
+        { if: "A line pointer is unused", text: "Select the first unused line pointer. You need only the tuple size.", go: 5 },
+        { text: "You need the tuple size plus 4 bytes for a new line pointer." },
+        { if: "The free space is smaller than the size you need", text: "The page is full. Put the tuple on a different page.", go: "stop" },
+      ] },
+      { title: "Put the tuple in", steps: [
+        { text: "Move upper down by the tuple size. Write the tuple at upper." },
+        { if: "You need a new line pointer", text: "Add it at the end of the line pointer array. Move lower up by 4." },
+        { text: "Set the line pointer. The offset is upper. The length is the tuple size before you rounded it up. The state is normal.", go: "stop" },
+      ] },
+    ],
+    note: "Postgres pages are 8192 bytes. The pages here are 256 bytes, so you can see each byte. The rules are the same.",
+  },
+  {
+    slug: "heap-delete", kind: "Heap page", op: "Delete",
+    summary: "Mark the tuple as deleted. Do not remove it, because other transactions can still see it. VACUUM removes it later.",
+    terms: ["Tuple ID", "Line pointer", "Xmax"],
+    phases: [
+      { title: "Find the tuple", steps: [
+        { text: "Read the tuple ID. It gives the page and the item number of the line pointer." },
+        { text: "Read the offset in the line pointer. The tuple starts at that offset." },
+      ] },
+      { title: "Mark the tuple", steps: [
+        { text: "Write the ID of the transaction into xmax in the tuple header." },
+        { text: "Keep the tuple and its line pointer. Transactions that started before the delete can still see the row.", go: "stop" },
+      ] },
+    ],
+  },
+  {
+    slug: "heap-vacuum", kind: "Heap page", op: "Vacuum",
+    summary: "Remove the dead tuples and move the remaining tuples together. Then make the line pointers of the dead tuples free for new inserts.",
+    terms: ["Dead tuple", "Xmax", "Line pointer", "Upper", "Lower", "Free space"],
+    phases: [
+      { title: "Prune", steps: [
+        { text: "Find the dead tuples. A tuple is dead when the transaction in its xmax committed and no running transaction can see the tuple." },
+        { text: "Remove each dead tuple. Mark its line pointer dead. The bytes of the tuple become a gap." },
+      ] },
+      { title: "Defragment", steps: [
+        { text: "Move the remaining tuples to the end of the page, with no gaps between them. Keep their order." },
+        { text: "Change the offset in each line pointer to the new place of its tuple. The item numbers do not change, so the index entries stay correct." },
+        { text: "Set upper to the start of the first tuple. The gaps are now free space." },
+      ] },
+      { title: "Free the line pointers", steps: [
+        { text: "Remove the index entries that point to the dead line pointers." },
+        { text: "Mark the dead line pointers unused. The next insert can use them." },
+        { if: "Unused line pointers are at the end of the array", text: "Remove them. Move lower down by 4 for each one." },
+      ] },
+    ],
+    note: "Reads and updates also prune and defragment a page when it is almost full. Only VACUUM frees line pointers, because it must first remove the index entries.",
+  },
 ];
 
 const termId = (t: string) => `term-${t.toLowerCase().replace(/\s+/g, "-")}`;
@@ -163,7 +228,9 @@ export function Algorithms({ slug, Figure }: { slug: string; Figure: ComponentTy
   return (
     <div className="algos">
       <nav className="algo-nav">
-        <a href={`#${a.slug.split("-")[0]}`} className="link-btn"><IconArrowLeft size={12} /> Trainer</a>
+        {a.kind === "Heap page"
+          ? <a href="#postgres/heap" className="link-btn"><IconArrowLeft size={12} /> Heap page</a>
+          : <a href={`#${a.slug.split("-")[0]}`} className="link-btn"><IconArrowLeft size={12} /> Trainer</a>}
         <div className="tabs" role="tablist">
           {ALGOS.map((x) => (
             <a key={x.slug} role="tab" aria-selected={x === a} className={x === a ? "tab on" : "tab"} href={`#algorithms/${x.slug}`}>{name(x)}</a>

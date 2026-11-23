@@ -2,6 +2,7 @@ import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, u
 import { createRoot } from "react-dom/client";
 import { IconArrowDown, IconArrowRight, IconArrowUp, IconArrows, IconArrowsContract, IconCheck, IconCircleFill, IconHome, IconPlus, IconSidebarLeft, IconX } from "@pierre/icons/beta";
 import { Algorithms } from "./Algorithms";
+import { HEAP_CASES, HeapPage, HeapPlayer } from "./HeapPage";
 import mysqlLogo from "./logos/mysql.svg";
 import pgLogo from "./logos/postgresql.svg";
 import {
@@ -518,16 +519,20 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
     }
   };
 
-  /** Pick a key not in the tree (preferring one whose leaf is full, so there is something to fix) and do step 1 for you: put it into its leaf. */
-  const insertRandom = () => {
+  /**
+   * Insert: pick a key not in the tree. Delete: pick a key in it. Prefer one that leaves something to fix (a full leaf, a short node),
+   * and do step 1 for you: put the key into its leaf, or take it out.
+   */
+  const randomTask = (type: Op["type"]) => {
     if (op) return; // one task at a time
-    const have = new Set(keysOf(base, cfg.kind));
+    const keys = keysOf(base, cfg.kind), have = new Set(keys);
+    if (type === "delete" && !keys.length) return setMsg("The tree is empty. Insert a key first.");
     const max = Math.max(99, have.size * 3);
     let pick: { op: Op; tree: Node } | null = null;
     for (let i = 0; i < 300; i++) {
-      const key = 1 + Math.floor(Math.random() * max);
-      if (have.has(key)) continue;
-      const o: Op = { type: "insert", key };
+      const key = type === "insert" ? 1 + Math.floor(Math.random() * max) : keys[Math.floor(Math.random() * keys.length)];
+      if (type === "insert" && have.has(key)) continue;
+      const o: Op = { type, key };
       const steps = trace(base, o, cfg)[0].steps;
       pick = { op: o, tree: steps[0].tree };
       if (steps.length > 1) break;
@@ -537,7 +542,7 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
     setMsg(""); setHint(false); setFocus(null); setDone("");
     if (check(base, pick.tree, pick.op, cfg).status === "correct") {
       setBase(pick.tree); setOp(null); setUndo([]);
-      setDone(`Inserted ${pick.op.key}. Its leaf had room, so nothing else to do.`);
+      setDone(type === "insert" ? `Inserted ${pick.op.key}. Its leaf had room, so nothing else to do.` : `Deleted ${pick.op.key}. Nothing else to do.`);
     }
   };
 
@@ -561,7 +566,8 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
       if (shell.current?.closest("[hidden]") || ["INPUT", "SELECT"].includes((e.target as HTMLElement).tagName)) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "r") insertRandom();
+      if (e.key === "r") randomTask("insert");
+      if (e.key === "d") randomTask("delete");
       if (e.key === "s" && op) setShowSol((x) => !x);
     };
     window.addEventListener("keydown", onKey);
@@ -577,7 +583,10 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
           {/* the engine works in degree m (max children) = max keys + 1 */}
           <Seg label="Max keys per node" value={cfg.m - 1} onChange={(k) => reset({ ...cfg, m: k + 1 })} options={[2, 3, 4, 5, 6, 7, 8].map((k) => [k, String(k)])} />
         </span>
-        <button className="start" disabled={!!op} onClick={insertRandom} title={op ? "Finish this task first, or press Start over." : "Puts a new key into its leaf. You do the rest."}>Insert random <kbd>R</kbd></button>
+        <span className="group">
+          <button className="start" disabled={!!op} onClick={() => randomTask("insert")} title={op ? "Finish this task first, or press Start over." : "Puts a new key into its leaf. You do the rest."}>Insert random <kbd>R</kbd></button>
+          <button className="start" disabled={!!op} onClick={() => randomTask("delete")} title={op ? "Finish this task first, or press Start over." : "Takes a key out. You do the rest."}>Delete random <kbd>D</kbd></button>
+        </span>
         <span className="group">
           <button disabled={!undo.length} onClick={doUndo}>Undo <kbd>⌘Z</kbd></button>
           <button disabled={!redo.length} onClick={doRedo}>Redo <kbd>⇧⌘Z</kbd></button>
@@ -593,7 +602,7 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
         {/* left: the tree, feedback below it. right half: the solution, when open */}
         {showSol && op && <Solution key={`${op.type}${op.key}`} base={base} vs={vs} pick={pos?.variant ?? 0} cfg={cfg} task={`${verb(op)} [${op.key}]`} onClose={() => setShowSol(false)} />}
           <aside className="status">
-            {!op && !done && !msg && <p className="muted idle">Start a task: press <kbd>R</kbd>, or click + in the tree to insert a key, or × on a key to delete it.</p>}
+            {!op && !done && !msg && <p className="muted idle">Start a task: press <kbd>R</kbd> or <kbd>D</kbd>, or click + in the tree to insert a key, or × on a key to delete it.</p>}
             {op ? (
               <div className="task-head">
                 <b className="task">{verb(op)} <Refs text={`[${op.key}]`} /></b>
@@ -673,10 +682,10 @@ function Sidebar({ at }: { at: string }) {
       <h3>Data structures</h3>
       {["btree", "bplus", "lsm"].map((id) => link(id))}
       <h3>Algorithms</h3>
-      {(["btree", "bplus"] as const).map((k) => (
+      {Object.entries({ btree: ["Insert", "Delete"], bplus: ["Insert", "Delete"], heap: ["Insert", "Delete", "Vacuum"] }).map(([k, ops]) => (
         <Fragment key={k}>
           <span className="group">{PAGES[k]}</span>
-          <div className="sub">{link(`algorithms/${k}-insert`, "Insert")}{link(`algorithms/${k}-delete`, "Delete")}</div>
+          <div className="sub">{ops.map((o) => link(`algorithms/${k}-${o.toLowerCase()}`, o))}</div>
         </Fragment>
       ))}
     </nav>
@@ -885,12 +894,15 @@ const caseFrames = Object.fromEntries(Object.entries(CASES).map(([k, phases]) =>
 
 function PhaseFigure({ slug, phase, onMark }: { slug: string; phase: number; onMark: (step?: number) => void }) {
   const [v, setV] = useState(0);
-  const cases = CASES[slug]?.[phase];
+  const heap = HEAP_CASES[slug]?.[phase];
+  const cases = heap ?? CASES[slug]?.[phase];
   if (!cases) return null;
   return (
     <div className="player">
       {cases.length > 1 && <Seg label="Case" value={v} onChange={setV} options={cases.map((c, i) => [i, c.name])} />}
-      <Player key={v} frames={caseFrames[slug][phase][v]} kind={cases[v].kind} controls onFrame={(f) => onMark(f.mark)} />
+      {heap
+        ? <HeapPlayer key={v} frames={heap[v].frames} onMark={onMark} />
+        : <Player key={v} frames={caseFrames[slug][phase][v]} kind={CASES[slug][phase][v].kind} controls onFrame={(f) => onMark(f.mark)} />}
     </div>
   );
 }
@@ -901,8 +913,9 @@ const DIAGRAMS: Record<string, () => React.ReactNode> = {
   row: () => <RowDiagram />,
 };
 
-// ponytail: placeholder pages (heap, lsm, mysql) until there is content for them
+// ponytail: placeholder pages (lsm, mysql) until there is content for them
 function Shell({ id }: { id: string }) {
+  if (id === "heap") return <HeapPage />;
   return (
     <div className="landing">
       <h2>{PAGES[id]}</h2>
