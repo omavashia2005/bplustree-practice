@@ -1,22 +1,35 @@
-export type Node = { keys: number[]; children: Node[] };
+export type Node = { id: number; keys: number[]; children: Node[]; next?: number }; // next: B+ leaf pointer (id of the leaf it points to)
 export type Kind = "btree" | "bplus";
 export type Cfg = { kind: Kind; m: number }; // m = max degree (max children); max keys = m - 1
 export type Op = { type: "insert" | "delete"; key: number };
-export type Verdict = { status: "invalid" | "differs" | "correct" | "valid"; errors: string[]; how?: string };
+export type Verdict = { status: "invalid" | "wrong" | "correct"; errors: string[]; how?: string };
+// label null = the same hand edits done in another order: accepted, but not shown in the solution
+export type Step = { label: string | null; tree: Node };
+export type Variant = { how: string; steps: Step[] };
 
-export const empty = (): Node => ({ keys: [], children: [] });
+let ids = 0;
+export const node = (keys: number[] = [], children: Node[] = []): Node => ({ id: ++ids, keys, children });
+export const empty = () => node();
 export const clone = (n: Node): Node => structuredClone(n);
 // ponytail: one min-occupancy rule for every non-root node (internal and leaf, B and B+)
 export const minKeys = (m: number) => Math.ceil(m / 2) - 1;
 export const nodeAt = (r: Node, path: number[]) => path.reduce((n, i) => n.children[i], r);
+export const isLeaf = (n: Node) => n.children.length === 0;
+export const leaves = (r: Node): Node[] => (isLeaf(r) ? [r] : r.children.flatMap(leaves));
+export const fmt = (n: Node) => `[${n.keys.join(" ")}]`;
 
-const isLeaf = (n: Node) => n.children.length === 0;
 const plusLeaf = (n: Node, kind: Kind) => kind === "bplus" && isLeaf(n);
 const countBelow = (keys: number[], v: number, inclusive: boolean) =>
   keys.filter((k) => (inclusive ? k <= v : k < v)).length;
 // B+: equal keys live in the right subtree
 const childFor = (n: Node, v: number, kind: Kind) => countBelow(n.keys, v, kind === "bplus");
 const pl = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+export const shape = (n: Node) => JSON.stringify(n, ["keys", "children"]);
+// leaf pointers as leaf positions, so trees with different node ids compare
+const links = (r: Node) => {
+  const ls = leaves(r);
+  return ls.map((l) => (l.next === undefined ? "-" : ls.findIndex((x) => x.id === l.next))).join();
+};
 // multiset a \ b
 const diff = (a: number[], b: number[]) => {
   const rest = [...b];
@@ -38,17 +51,16 @@ export function keysOf(n: Node, kind: Kind): number[] {
   return out.sort((a, b) => a - b);
 }
 
-// ---- structural primitives (shared by the manual tools and the reference algorithm) ----
+// ---- structural primitives (shared by the hand tools and the reference algorithm). They never touch leaf pointers. ----
 
-/** Split node at `path` around key index k. B+ leaf: key k starts the right node and is copied up; otherwise it moves up. */
+/** Split node at `path` around key index k. B+ leaf: key k starts the right node and is copied up. Otherwise it moves up.
+ *  The original node stays as the left half: it keeps its id and its leaf pointer. */
 export function splitAt(root: Node, path: number[], k: number, kind: Kind): Node {
   const n = nodeAt(root, path);
   const up = n.keys[k];
-  const left: Node = { keys: n.keys.slice(0, k), children: n.children.slice(0, k + 1) };
-  const right: Node = plusLeaf(n, kind)
-    ? { keys: n.keys.slice(k), children: [] }
-    : { keys: n.keys.slice(k + 1), children: n.children.slice(k + 1) };
-  if (!path.length) return { keys: [up], children: [left, right] };
+  const left: Node = { ...n, keys: n.keys.slice(0, k), children: n.children.slice(0, k + 1) };
+  const right = plusLeaf(n, kind) ? node(n.keys.slice(k)) : node(n.keys.slice(k + 1), n.children.slice(k + 1));
+  if (!path.length) return node([up], [left, right]);
   const p = nodeAt(root, path.slice(0, -1));
   const i = path[path.length - 1];
   p.keys.splice(i, 0, up);
@@ -82,7 +94,7 @@ export function borrowRight(p: Node, i: number, kind: Kind) {
   }
 }
 
-/** Merge children i and i+1. Separator is pulled down, except for B+ leaves where it is dropped. */
+/** Merge children i and i+1 into child i. Separator is pulled down, except for B+ leaves where it is dropped. */
 export function mergeWithNext(p: Node, i: number, kind: Kind) {
   const a = p.children[i], b = p.children[i + 1];
   const [sep] = p.keys.splice(i, 1);
@@ -96,23 +108,23 @@ export const collapseRoot = (r: Node) => {
   return r;
 };
 
-// ---- manual tools: each does exactly one local step, never cascades ----
+// ---- hand tools: each does exactly one local step, never cascades ----
 
 const sibling = (r: Node, path: number[], dir: -1 | 1) => {
-  if (!path.length) throw new Error("The root has no siblings");
+  if (!path.length) throw new Error("The root has no siblings.");
   const p = nodeAt(r, path.slice(0, -1));
   const i = path[path.length - 1];
   const side = dir < 0 ? "left" : "right";
-  if (!p.children[i + dir]) throw new Error(`This node has no ${side} sibling`);
-  if (p.keys[dir < 0 ? i - 1 : i] === undefined) throw new Error(`The parent has no separator key on the ${side}`);
+  if (!p.children[i + dir]) throw new Error(`This node has no ${side} sibling.`);
   return { p, i, s: p.children[i + dir], side };
 };
 
 export const manual = {
-  addKey(r: Node, path: number[], v: number) {
+  /** Put v at slot `at` (sorted position if omitted). A wrong slot is allowed: the live check flags it. */
+  addKey(r: Node, path: number[], v: number, at?: number) {
     const n = nodeAt(r, path);
-    if (n.keys.includes(v)) throw new Error(`${v} is already in this node`);
-    n.keys.splice(countBelow(n.keys, v, false), 0, v);
+    if (n.keys.includes(v)) throw new Error(`${v} is already in this node.`);
+    n.keys.splice(at ?? countBelow(n.keys, v, false), 0, v);
     return r;
   },
   deleteKey(r: Node, path: number[], k: number) {
@@ -124,28 +136,43 @@ export const manual = {
     return r;
   },
   split: splitAt,
-  merge(r: Node, path: number[], dir: -1 | 1, kind: Kind) {
-    const { p, i } = sibling(r, path, dir);
-    mergeWithNext(p, dir < 0 ? i - 1 : i, kind);
+  /** Merge the two children on each side of separator k of the node at `path`. */
+  merge(r: Node, path: number[], k: number, kind: Kind) {
+    mergeWithNext(nodeAt(r, path), k, kind);
     return r;
   },
+  /** The node at `path` takes a key from its sibling on side `dir`. */
   borrow(r: Node, path: number[], dir: -1 | 1, kind: Kind) {
     const { p, i, s, side } = sibling(r, path, dir);
-    if (!s.keys.length) throw new Error(`The ${side} sibling has no keys to lend`);
+    if (!s.keys.length) throw new Error(`The ${side} sibling has no keys to lend.`);
     if (dir > 0 && plusLeaf(p.children[i], kind) && s.keys.length < 2)
-      throw new Error("That would empty the right sibling (no key left to copy up)");
+      throw new Error("That empties the right sibling. No key is left to copy up.");
     (dir < 0 ? borrowLeft : borrowRight)(p, i, kind);
     return r;
   },
-  collapse(r: Node) {
-    if (r.keys.length || r.children.length !== 1) throw new Error("Only an empty root with exactly one child can be collapsed");
-    return r.children[0];
+  link(r: Node, path: number[], to: number | undefined) {
+    nodeAt(r, path).next = to;
+    return r;
   },
 };
 
 // ---- reference algorithms (textbook bottom-up), parameterised by the common variant choices ----
 
-function refInsert(root: Node, v: number, { kind, m }: Cfg, leftHeavy: boolean): Node {
+type Snap = (r: Node, label: string | null) => void;
+
+/** B+: point every leaf at the next leaf, as one labeled step (only if a pointer changes). */
+function relink(r: Node, snap: Snap) {
+  const ls = leaves(r), said: string[] = [];
+  ls.forEach((l, i) => {
+    const to = ls[i + 1];
+    if (l.next === to?.id) return;
+    l.next = to?.id;
+    said.push(to ? `point ${fmt(l)} to ${fmt(to)}` : `${fmt(l)} is the last leaf, so it points to nothing`);
+  });
+  if (said.length) snap(r, `Set the leaf pointers: ${said.join(", ")}.`);
+}
+
+function refInsert(root: Node, v: number, { kind, m }: Cfg, leftHeavy: boolean, snap: Snap): Node {
   let r = clone(root);
   const path: number[] = [];
   let n = r;
@@ -154,16 +181,27 @@ function refInsert(root: Node, v: number, { kind, m }: Cfg, leftHeavy: boolean):
     path.push(i);
     n = n.children[i];
   }
+  const was = fmt(n);
   n.keys.splice(countBelow(n.keys, v, false), 0, v);
+  snap(r, !path.length && n.keys.length === 1 ? `Put ${v} into the empty root.` : `Find the leaf for ${v}. Put ${v} into it: ${was} becomes ${fmt(n)}.`);
   for (;;) {
     const cur = nodeAt(r, path);
-    if (cur.keys.length < m) break;
     const len = cur.keys.length;
+    if (len < m) break;
+    const leaf = plusLeaf(cur, kind), top = !path.length;
     // left node gets k keys; leftHeavy decides who gets the extra key on uneven splits
-    const k = plusLeaf(cur, kind)
+    const k = leaf
       ? leftHeavy ? Math.ceil(len / 2) : Math.floor(len / 2)
       : leftHeavy ? Math.ceil((len - 1) / 2) : Math.floor((len - 1) / 2);
+    const up = cur.keys[k], whole = fmt(cur);
     r = splitAt(r, path, k, kind);
+    snap(
+      r,
+      `${whole} has ${len} keys. The maximum is ${m - 1}. Split it at ${up}. ` +
+        (leaf ? `${up} stays as the first key of the right leaf. A copy of ${up} goes up` : `${up} moves up`) +
+        (top ? " into a new root." : " into the parent."),
+    );
+    if (leaf) relink(r, snap);
     if (!path.length) break;
     path.pop();
   }
@@ -172,7 +210,7 @@ function refInsert(root: Node, v: number, { kind, m }: Cfg, leftHeavy: boolean):
 
 type DelVariant = { succ: boolean; br: boolean; mr: boolean; fs: boolean };
 
-function refDelete(root: Node, v: number, { kind, m }: Cfg, o: DelVariant): Node {
+function refDelete(root: Node, v: number, { kind, m }: Cfg, o: DelVariant, snap: Snap): Node {
   let r = clone(root);
   const min = minKeys(m);
   const path: number[] = [];
@@ -180,11 +218,14 @@ function refDelete(root: Node, v: number, { kind, m }: Cfg, o: DelVariant): Node
   for (;;) {
     const i = n.keys.indexOf(v);
     if (isLeaf(n)) {
+      const was = fmt(n);
       if (i >= 0) n.keys.splice(i, 1);
+      snap(r, `Find the leaf that holds ${v}. Remove ${v}: ${was} becomes ${fmt(n)}.`);
       break;
     }
     if (kind === "btree" && i >= 0) {
       // internal key: swap in predecessor/successor from a leaf, then fix that leaf
+      const at = [...path];
       path.push(o.succ ? i + 1 : i);
       let c = n.children[path[path.length - 1]];
       while (!isLeaf(c)) {
@@ -192,7 +233,19 @@ function refDelete(root: Node, v: number, { kind, m }: Cfg, o: DelVariant): Node
         path.push(j);
         c = c.children[j];
       }
-      n.keys[i] = o.succ ? c.keys.shift()! : c.keys.pop()!;
+      const j = o.succ ? 0 : c.keys.length - 1, rep = c.keys[j], was = fmt(c);
+      // by hand the swap is two or three key edits; accept them in any order
+      const take = (t: Node) => nodeAt(t, path).keys.splice(j, 1);
+      const drop = (t: Node) => nodeAt(t, at).keys.splice(i, 1);
+      for (const fs of [[take], [drop], [drop, take]]) {
+        const t = clone(r);
+        fs.forEach((f) => f(t));
+        snap(t, null);
+      }
+      n.keys[i] = rep;
+      snap(r, `${v} is in an internal node. Replace ${v} with its ${o.succ ? "successor" : "predecessor"} ${rep}. That is the ${o.succ ? "smallest key in the right" : "largest key in the left"} subtree.`);
+      c.keys.splice(j, 1);
+      snap(r, `Remove ${rep} from its leaf: ${was} becomes ${fmt(c)}.`);
       break;
     }
     const j = childFor(n, v, kind);
@@ -203,19 +256,46 @@ function refDelete(root: Node, v: number, { kind, m }: Cfg, o: DelVariant): Node
   while (path.length) {
     const i = path.pop()!;
     const p = nodeAt(r, path);
-    if (p.children[i].keys.length >= min) break;
+    const c = p.children[i];
+    if (c.keys.length >= min) break;
     const L = p.children[i - 1], R = p.children[i + 1];
     const canL = !!L && L.keys.length > min, canR = !!R && R.keys.length > min;
-    if (canL && (!o.br || !canR)) { borrowLeft(p, i, kind); break; }
-    if (canR) { borrowRight(p, i, kind); break; }
-    mergeWithNext(p, (o.mr && R) || !L ? i : i - 1, kind);
+    const leaf = plusLeaf(c, kind);
+    const short = `${fmt(c)} has ${pl(c.keys.length, "key")}. The minimum is ${min}.`;
+    if (canL && (!o.br || !canR)) {
+      const lend = L.keys[L.keys.length - 1], sep = p.keys[i - 1], from = fmt(L);
+      borrowLeft(p, i, kind);
+      snap(r, `${short} Its left sibling ${from} has a key to spare. ` + (leaf
+        ? `Move ${lend} into this leaf. Change the separator in the parent to ${lend}.`
+        : `Move the separator ${sep} down into this node. Move ${lend} up into the parent.`));
+      break;
+    }
+    if (canR) {
+      const lend = R.keys[0], sep = p.keys[i], from = fmt(R);
+      borrowRight(p, i, kind);
+      snap(r, `${short} Its right sibling ${from} has a key to spare. ` + (leaf
+        ? `Move ${lend} into this leaf. Change the separator in the parent to ${p.keys[i]}, the new first key of the sibling.`
+        : `Move the separator ${sep} down into this node. Move ${lend} up into the parent.`));
+      break;
+    }
+    const k = (o.mr && R) || !L ? i : i - 1;
+    const a = p.children[k], b = p.children[k + 1], sep = p.keys[k], ab = `${fmt(a)} and ${fmt(b)}`;
+    mergeWithNext(p, k, kind);
+    snap(r, `${short} No sibling has a key to spare. Merge ${ab}. ` + (leaf
+      ? `Remove the separator ${sep} from the parent.`
+      : `Move the separator ${sep} down into the merged node.`));
+    if (leaf) relink(r, snap);
   }
   r = collapseRoot(r);
 
   if (kind === "bplus" && o.fs) {
     const minOf = (x: Node): number => (isLeaf(x) ? x.keys[0] : minOf(x.children[0]));
     const walk = (x: Node) => {
-      x.keys.forEach((k, j) => { if (k === v && x.children[j + 1]) x.keys[j] = minOf(x.children[j + 1]); });
+      x.keys.forEach((k, j) => {
+        if (k !== v || !x.children[j + 1]) return;
+        x.keys[j] = minOf(x.children[j + 1]);
+        snap(r, `Optional: the separator ${v} is still in an internal node. Replace it with ${x.keys[j]}, the smallest key to its right.`);
+      });
       x.children.forEach(walk);
     };
     walk(r);
@@ -223,32 +303,89 @@ function refDelete(root: Node, v: number, { kind, m }: Cfg, o: DelVariant): Node
   return r;
 }
 
-/** Every distinct result the standard algorithm can produce for this op, across common textbook variants. */
-export function solutions(base: Node, op: Op, cfg: Cfg): { tree: Node; how: string }[] {
-  const out = new Map<string, { tree: Node; how: string }>();
-  const add = (tree: Node, how: string) => {
-    const s = JSON.stringify(tree);
-    if (!out.has(s)) out.set(s, { tree, how });
+/** Every common textbook variant of the standard algorithm, as a list of steps from base to the result. */
+export function trace(base: Node, op: Op, cfg: Cfg): Variant[] {
+  const out: Variant[] = [];
+  const run = (how: string, go: (snap: Snap) => void) => {
+    const steps: Step[] = [];
+    let collapsed = false;
+    go((r, label) => {
+      const t = clone(r), c = collapseRoot(t);
+      if (label && c !== t && !collapsed) {
+        label += " The root is now empty. Its only child becomes the new root.";
+        collapsed = true;
+      }
+      steps.push({ label, tree: c });
+    });
+    out.push({ how, steps });
   };
   const B = [false, true];
   if (op.type === "insert") {
-    for (const lh of B) add(refInsert(base, op.key, cfg, lh), `uneven split: extra key stays in the ${lh ? "left" : "right"} node`);
+    for (const lh of [true, false])
+      run(`uneven split: the extra key stays in the ${lh ? "left" : "right"} node`, (s) => refInsert(base, op.key, cfg, lh, s));
   } else {
     for (const succ of cfg.kind === "btree" ? B : [false])
       for (const br of B)
         for (const mr of B)
           for (const fs of cfg.kind === "bplus" ? B : [false])
-            add(
-              refDelete(base, op.key, cfg, { succ, br, mr, fs }),
+            run(
               [
                 cfg.kind === "btree" && `replace with ${succ ? "successor" : "predecessor"}`,
                 `borrow from ${br ? "right" : "left"} sibling first`,
                 `merge with ${mr ? "right" : "left"} sibling first`,
                 cfg.kind === "bplus" && (fs ? "update separator copies of the deleted key" : "leave stale separators"),
               ].filter(Boolean).join(" · "),
+              (s) => refDelete(base, op.key, cfg, { succ, br, mr, fs }, s),
             );
   }
+  return out;
+}
+
+/** Every distinct correct result, across the variants. */
+export function solutions(base: Node, op: Op, cfg: Cfg): { tree: Node; how: string }[] {
+  const out = new Map<string, { tree: Node; how: string }>();
+  for (const v of trace(base, op, cfg)) {
+    const tree = v.steps[v.steps.length - 1]?.tree ?? clone(base);
+    const s = shape(tree);
+    if (!out.has(s)) out.set(s, { tree, how: v.how });
+  }
   return [...out.values()];
+}
+
+export type Progress = { variant: number; done: number; total: number; last: string | null; next: string | null };
+
+/** Where is `user` on the way from base? Returns the variant it follows and how far along it is, or null if no variant passes through it. */
+export function follow(vs: Variant[], base: Node, user: Node, op: Op, cfg: Cfg): Progress | null {
+  // ponytail: a B+ separator that still holds the deleted key matches anything, so updating it early or late is fine.
+  // Ceiling: a nonsense value typed into that separator reads as on track until the final check rejects it.
+  const wild = op.type === "delete" && cfg.kind === "bplus" ? op.key : undefined;
+  const like = (t: Node, u: Node): boolean =>
+    t.keys.length === u.keys.length &&
+    t.keys.every((k, i) => k === u.keys[i] || (k === wild && t.children.length > 0)) &&
+    t.children.length === u.children.length && t.children.every((c, i) => like(c, u.children[i]));
+  const at = (vi: number, j: number): Progress => {
+    // j = number of steps of variant vi already done (0 = still at base)
+    const done = vs[vi].steps.slice(0, j).filter((s) => s.label);
+    return {
+      variant: vi,
+      done: done.length,
+      total: vs[vi].steps.filter((s) => s.label).length,
+      last: done[done.length - 1]?.label ?? null,
+      next: vs[vi].steps.slice(j).find((s) => s.label)?.label ?? null,
+    };
+  };
+  // pointers are not part of the shape match (you may set them in any order); an exact pointer match picks the later step
+  let loose: Progress | null = null;
+  for (const [vi, v] of vs.entries()) {
+    const states: Step[] = [{ label: null, tree: base }, ...v.steps];
+    for (let j = states.length - 1; j >= 0; j--) {
+      if (!like(states[j].tree, user)) continue;
+      const hit = at(vi, j);
+      if (links(states[j].tree) === links(user)) return hit;
+      loose ??= hit;
+    }
+  }
+  return loose;
 }
 
 // ---- verification ----
@@ -257,43 +394,47 @@ export function validate(root: Node, { kind, m }: Cfg, expected: number[]): stri
   const errs: string[] = [], found: number[] = [], depths = new Set<number>();
   const min = minKeys(m);
   const walk = (n: Node, d: number, lo: number | undefined, hi: number | undefined, isRoot: boolean) => {
-    const at = n.keys.length ? `Node [${n.keys.join(", ")}]` : "An empty node";
+    const at = fmt(n);
     const leaf = isLeaf(n);
-    if (n.keys.some((k, i) => i > 0 && k <= n.keys[i - 1])) errs.push(`${at}: keys are not in strictly increasing order`);
-    if (n.keys.length > m - 1) errs.push(`${at}: overflow, ${pl(n.keys.length, "key")} but max is ${m - 1}`);
-    if (!isRoot && n.keys.length < min) errs.push(`${at}: underflow, ${pl(n.keys.length, "key")} but min is ${min}`);
-    if (isRoot && !leaf && !n.keys.length) errs.push("Root has no keys but still has children (collapse it)");
+    if (n.keys.some((k, i) => i > 0 && k <= n.keys[i - 1])) errs.push(`${at}: the keys are not in increasing order.`);
+    if (n.keys.length > m - 1) errs.push(`${at} has ${n.keys.length} keys. The maximum is ${m - 1}. Split it.`);
+    if (!isRoot && n.keys.length < min) errs.push(`${at} has ${pl(n.keys.length, "key")}. The minimum is ${min}.`);
     if (!leaf && n.children.length !== n.keys.length + 1)
-      errs.push(`${at}: has ${n.children.length} child pointers, needs ${n.keys.length + 1}`);
+      errs.push(`${at} has ${n.children.length} ${n.children.length === 1 ? "child" : "children"}. It needs ${n.keys.length + 1}, one more than its keys.`);
     const bad = n.keys.filter((k) => (lo !== undefined && (kind === "bplus" ? k < lo : k <= lo)) || (hi !== undefined && k >= hi));
     if (bad.length)
-      errs.push(`${at}: ${bad.join(", ")} must lie in ${kind === "bplus" ? "[" : "("}${lo ?? "−∞"}, ${hi ?? "∞"}) given its ancestors`);
+      errs.push(`${at}: ${bad.join(", ")} must be in ${kind === "bplus" ? "[" : "("}${lo ?? "−∞"}, ${hi ?? "∞"}) because of the keys above it.`);
     if (leaf) depths.add(d);
     if (kind === "btree" || leaf) found.push(...n.keys);
     n.children.forEach((c, i) => walk(c, d + 1, i > 0 ? (n.keys[i - 1] ?? lo) : lo, n.keys[i] ?? hi, false));
   };
   walk(root, 0, undefined, undefined, true);
-  if (depths.size > 1) errs.push("Leaves are not all on the same level");
+  if (depths.size > 1) errs.push("The leaves are not all on the same level.");
   const missing = diff(expected, found), extra = diff(found, expected);
-  if (missing.length) errs.push(`Missing ${kind === "bplus" ? "leaf " : ""}keys: ${missing.join(", ")}`);
-  if (extra.length) errs.push(`Unexpected or duplicate ${kind === "bplus" ? "leaf " : ""}keys: ${extra.join(", ")}`);
+  const leavesOr = kind === "bplus" ? "the leaves" : "the tree";
+  for (const k of missing) errs.push(`${k} is missing from ${leavesOr}.`);
+  for (const k of extra)
+    errs.push(expected.includes(k) ? `${k} is in ${leavesOr} twice. Remove one copy.` : `${k} is not part of this task. Remove it from ${leavesOr}.`);
+  if (kind === "bplus") {
+    const ls = leaves(root);
+    ls.forEach((l, i) => {
+      const to = ls[i + 1];
+      if (l.next === to?.id) return;
+      errs.push(to ? `Leaf ${fmt(l)} must point to the next leaf ${fmt(to)}.` : `Leaf ${fmt(l)} is the last leaf. It must point to nothing.`);
+    });
+  }
   return errs;
 }
 
-const same = (a: Node, b: Node): boolean =>
-  a.keys.length === b.keys.length && a.keys.every((k, i) => k === b.keys[i]) &&
-  a.children.length === b.children.length && a.children.every((c, i) => same(c, b.children[i]));
-
-/** Verify `user` as the result of applying `op` to `base`. Without an op, only validates the tree. */
-export function check(base: Node, user: Node, op: Op | undefined, cfg: Cfg): Verdict {
+/** Check `user` as the result of applying `op` to `base`: correct only if it is what the algorithm produces. */
+export function check(base: Node, user: Node, op: Op, cfg: Cfg): Verdict {
   const expected = keysOf(base, cfg.kind);
-  if (op?.type === "insert") expected.push(op.key);
-  if (op?.type === "delete") expected.splice(expected.indexOf(op.key), 1);
+  if (op.type === "insert") expected.push(op.key);
+  else expected.splice(expected.indexOf(op.key), 1);
   const errors = validate(user, cfg, expected.sort((a, b) => a - b));
   if (errors.length) return { status: "invalid", errors };
-  if (!op) return { status: "valid", errors };
   const sols = solutions(base, op, cfg);
-  const hit = sols.find((s) => same(s.tree, user));
-  if (!hit) return { status: "differs", errors };
+  const hit = sols.find((s) => shape(s.tree) === shape(user));
+  if (!hit) return { status: "wrong", errors };
   return { status: "correct", errors, how: sols.length > 1 ? hit.how : undefined };
 }
