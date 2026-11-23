@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>B-Tree Trainer</title>
+    <script>
+      // ponytail: Safari extensions (e.g. Grammarly) throw opaque cross-origin "Script error."s; keep them out of Bun's dev overlay
+      addEventListener("error", (e) => { if (e.message === "Script error." && !e.filename) e.stopImmediatePropagation(); }, true);
+    </script>
+    <style>
+      :root {
+        --bg: #f5f6f8; --panel: #ffffff; --line: #d9dde4; --edge: #8b93a3; --text: #1b2230; --muted: #6a7284;
+        --accent: #2f6fed; --accent-soft: #dce7ff; --node: #ffffff;
+        --ok: #18864b; --ok-soft: #e3f5ea; --warn: #a86400; --warn-soft: #fff3dc; --bad: #c73636; --bad-soft: #fde8e8;
+        font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; font-size: 14px; color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #13151a; --panel: #1b1e25; --line: #313643; --edge: #6d7588; --text: #e5e8ee; --muted: #8b93a6;
+          --accent: #6e9cff; --accent-soft: #243455; --node: #22262f;
+          --ok: #4cc283; --ok-soft: #173326; --warn: #e0a84a; --warn-soft: #3a2c12; --bad: #ff7070; --bad-soft: #3d1c1c;
+        }
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--text); }
+      button, input, select { font: inherit; color: inherit; }
+      button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; white-space: nowrap; }
+      button:hover:not(:disabled) { border-color: var(--accent); }
+      button:disabled { opacity: 0.4; cursor: default; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; padding: 6px 18px; }
+      input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+      input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+      .app { display: grid; grid-template-columns: 1fr 330px; grid-template-rows: auto auto 1fr; height: 100vh; }
+      header, nav { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+      header label { display: flex; align-items: center; gap: 6px; }
+      header form { margin-left: auto; }
+      .brand { font-size: 15px; margin-right: 8px; }
+      nav { gap: 6px; }
+      nav .key { width: 80px; }
+      .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+      .msg { color: var(--bad); margin-left: 8px; }
+      .row { display: flex; flex-wrap: wrap; gap: 6px; }
+      .muted { color: var(--muted); }
+      .small { font-size: 12.5px; }
+
+      main { overflow: auto; }
+      aside { overflow: auto; border-left: 1px solid var(--line); background: var(--panel); padding: 4px 16px 16px; }
+      aside section { padding: 12px 0; border-bottom: 1px solid var(--line); }
+      aside section:last-child { border-bottom: 0; }
+      aside h3 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+      aside p { margin: 4px 0; }
+      aside ul, aside ol { margin: 6px 0 0; padding-left: 18px; }
+      .task { font-size: 22px; margin-bottom: 8px; text-transform: none; }
+      .verdict { padding: 12px; border-radius: 8px; border: 0; margin: 12px 0; }
+      .verdict.correct, .verdict.valid { background: var(--ok-soft); color: var(--ok); }
+      .verdict.differs { background: var(--warn-soft); color: var(--warn); }
+      .verdict.invalid { background: var(--bad-soft); color: var(--bad); }
+      .verdict .row { margin-top: 8px; }
+      .verdict li { margin: 3px 0; }
+      .answer { margin: 8px 0; overflow: auto; }
+      .answer svg { max-width: 100%; height: auto; }
+      .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+      .chip { font-family: ui-monospace, monospace; padding: 2px 7px; border-radius: 10px; background: var(--ok-soft); color: var(--ok); }
+      .chip.delete { background: var(--bad-soft); color: var(--bad); }
+
+      .tree { display: block; margin: 24px auto; }
+      .edge { stroke: var(--edge); stroke-width: 1.5; }
+      .link { stroke: var(--edge); stroke-width: 1.2; stroke-dasharray: 4 3; }
+      .arrowhead { fill: var(--edge); }
+      .cell rect { fill: var(--node); stroke: var(--edge); stroke-width: 1.2; }
+      .cell text { fill: var(--text); font: 600 14px ui-monospace, SFMono-Regular, Menlo, monospace; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+      .cell.click { cursor: pointer; }
+      .cell.click:hover rect { fill: var(--accent-soft); }
+      .node.sel rect { stroke: var(--accent); stroke-width: 2.5; }
+      .cell.on rect { fill: var(--accent); }
+      .cell.on text { fill: #fff; }
+
+      @media (max-width: 820px) {
+        .app { grid-template-columns: 1fr; grid-template-rows: auto auto minmax(320px, 1fr) auto; height: auto; min-height: 100vh; }
+        header form { margin-left: 0; }
+        aside { border-left: 0; border-top: 1px solid var(--line); }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/App.tsx"></script>
+  </body>
+</html>
