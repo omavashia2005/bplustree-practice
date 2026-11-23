@@ -11,13 +11,14 @@ type Edit = (fn: (r: Node) => Node, intent?: Op) => void;
 type Drag = { type: "key" | "link"; path: number[]; k: number; x0: number; y0: number; x: number; y: number; on: boolean };
 type Typing = { path: number[]; at: number; replace: boolean };
 
-const CW = 40, CH = 32, GAP = 30, LEVEL = 84, PAD = 28;
+// CW: one key column, NP: padding inside a node box, CH: node height (key row + value row)
+const CW = 52, NP = 12, CH = 60, GAP = 36, LEVEL = 108, PAD = 28;
 
 function layout(root: Node) {
   const boxes: Box[] = [];
   const edges: { x1: number; y1: number; x2: number; y2: number }[] = [];
   const spans = new Map<Node, number>();
-  const nodeW = (n: Node) => Math.max(1, n.keys.length) * CW;
+  const nodeW = (n: Node) => Math.max(1, n.keys.length) * CW + 2 * NP;
   const kidsW = (n: Node): number => n.children.reduce((s, c) => s + span(c), 0) + GAP * Math.max(0, n.children.length - 1);
   const span = (n: Node): number => {
     let s = spans.get(n);
@@ -35,7 +36,8 @@ function layout(root: Node) {
       const cb = place(c, [...path, i], cx, d + 1);
       cx += span(c) + GAP;
       // pointers sit on key boundaries (spread evenly if the counts don't match mid-edit)
-      const px = box.x + (n.children.length === 1 ? w / 2 : (w * i) / (n.children.length - 1));
+      const inner = w - 2 * NP;
+      const px = box.x + NP + (n.children.length === 1 ? inner / 2 : (inner * i) / (n.children.length - 1));
       edges.push({ x1: px, y1: box.y + CH, x2: cb.x + cb.w / 2, y2: cb.y });
     });
     return box;
@@ -181,25 +183,32 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
           const real = n.keys.filter((k) => !Number.isNaN(k)); // the empty typing slot does not count yet
           const bad = real.length > cfg.m - 1 || real.some((k, i) => i > 0 && k <= real[i - 1]);
           const low = b.path.length > 0 && real.length < min;
+          // B-tree nodes all hold records; a B+ tree keeps records only in its leaves (internal keys are copies)
+          const vals = !plus || isLeaf(n);
+          const ky = vals ? b.y + 22 : b.y + CH / 2;
+          const col = (i: number) => b.x + NP + i * CW;
+          const editing = (i: number) => !!typing?.replace && typing.path.join() === b.path.join() && typing.at === i;
           return (
-            <g key={id} data-keys={fmt(n)} className={`node${bad ? " over" : low ? " under" : ""}${focus === fmt(n) ? " focus" : ""}`}>
+            <g key={id} data-keys={fmt(n)} className={`node${isLeaf(n) ? " leaf" : ""}${bad ? " over" : low ? " under" : ""}${focus === fmt(n) ? " focus" : ""}`}>
+              <rect className="box" x={b.x} y={b.y} width={b.w} height={CH} rx={8} />
               {n.keys.length === 0 && (
                 <g className={edit ? "cell click" : "cell"} onClick={() => edit && setTyping({ path: b.path, at: 0, replace: false })}>
-                  <rect x={b.x} y={b.y} width={CW} height={CH} rx={3} />
-                  <text x={b.x + CW / 2} y={b.y + CH / 2}>∅</text>
+                  <rect className="hit" x={b.x + 2} y={b.y + 4} width={b.w - 4} height={CH - 8} rx={5} />
+                  <text className="k" x={b.x + b.w / 2} y={b.y + CH / 2}>∅</text>
                 </g>
               )}
               {n.keys.map((k, i) => Number.isNaN(k) ? (
-                <g key={i} className="cell typing"><rect x={b.x + i * CW} y={b.y} width={CW} height={CH} rx={3} /></g>
+                <g key={i} className="cell typing"><rect className="hit" x={col(i) + 2} y={b.y + 4} width={CW - 4} height={CH - 8} rx={5} /></g>
               ) : (
-                <g key={i} className={edit ? (typing?.replace && typing.path.join() === b.path.join() && typing.at === i ? "cell typing" : "cell grab") : "cell"} onPointerDown={(e) => grab(e, "key", b.path, i)} onDoubleClick={() => edit && setTyping({ path: b.path, at: i, replace: true })}>
-                  <rect x={b.x + i * CW} y={b.y} width={CW} height={CH} rx={3} />
-                  <text x={b.x + i * CW + CW / 2} y={b.y + CH / 2}>{k}</text>
+                <g key={i} className={edit ? (editing(i) ? "cell typing" : "cell grab") : "cell"} onPointerDown={(e) => grab(e, "key", b.path, i)} onDoubleClick={() => edit && setTyping({ path: b.path, at: i, replace: true })}>
+                  <rect className="hit" x={col(i) + 2} y={b.y + 4} width={CW - 4} height={CH - 8} rx={5} />
+                  <text className="k" x={col(i) + CW / 2} y={ky}>{k}</text>
+                  {vals && <text className="v" x={col(i) + CW / 2} y={b.y + 42}>v{k}</text>}
                   {edit && (
                     <g className="x" onPointerDown={(e) => e.stopPropagation()} onClick={() => edit((r) => manual.deleteKey(r, b.path, i), { type: "delete", key: k })}>
                       <title>Remove {k}</title>
-                      <circle cx={b.x + (i + 1) * CW - 6} cy={b.y - 7} r={7} />
-                      <text x={b.x + (i + 1) * CW - 6} y={b.y - 7}>×</text>
+                      <circle cx={col(i + 1) - 4} cy={b.y - 7} r={7} />
+                      <text x={col(i + 1) - 4} y={b.y - 7}>×</text>
                     </g>
                   )}
                 </g>
@@ -208,9 +217,9 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
                 n.keys.concat(NaN).map((_, j) => (
                   <g key={`g${j}`} className="gap" onClick={() => setTyping({ path: b.path, at: j, replace: false })}>
                     <title>Add a key here</title>
-                    <rect x={b.x + j * CW - 7} y={b.y + 4} width={14} height={CH - 8} />
-                    <circle cx={b.x + j * CW} cy={b.y + CH / 2} r={7} />
-                    <text x={b.x + j * CW} y={b.y + CH / 2}>+</text>
+                    <rect x={col(j) - 8} y={b.y + 6} width={16} height={CH - 12} />
+                    <circle cx={col(j)} cy={b.y + CH / 2} r={8} />
+                    <text x={col(j)} y={b.y + CH / 2}>+</text>
                   </g>
                 ))}
               {edit && plus && isLeaf(n) && (
@@ -224,8 +233,9 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
         {drag?.on && drag.type === "link" && <line className="link pending" x1={drag.x0} y1={drag.y0} x2={drag.x} y2={drag.y} markerEnd="url(#arrow)" />}
         {drag?.on && drag.type === "key" && (
           <g className="ghost">
-            <rect x={drag.x - CW / 2} y={drag.y - CH / 2} width={CW} height={CH} rx={3} />
-            <text x={drag.x} y={drag.y}>{nodeAt(root, drag.path).keys[drag.k]}</text>
+            <rect x={drag.x - CW / 2} y={drag.y - CH / 2} width={CW} height={CH} rx={8} />
+            <text className="k" x={drag.x} y={drag.y - 7}>{nodeAt(root, drag.path).keys[drag.k]}</text>
+            <text className="v" x={drag.x} y={drag.y + 11}>v{nodeAt(root, drag.path).keys[drag.k]}</text>
           </g>
         )}
       </svg>
@@ -240,7 +250,8 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
           className="inline"
           aria-label={typing.replace ? "Change key" : "New key"}
           inputMode="decimal"
-          style={{ left: tb.x + typing.at * CW, top: tb.y, width: CW, height: CH }}
+          // sits in the key row of its column: one node box, the column only gets an underline
+          style={{ left: tb.x + NP + typing.at * CW + 8, top: (!plus || isLeaf(tb.node) ? tb.y + 22 : tb.y + CH / 2) - 13, width: CW - 16, height: 26 }}
           defaultValue={typing.replace ? String(tb.node.keys[typing.at]) : ""}
           onFocus={(e) => e.currentTarget.select()}
           onKeyDown={(e) => {
@@ -346,6 +357,29 @@ function Trainer() {
     }
   };
 
+  /** Pick a key not in the tree (preferring one whose leaf is full, so there is something to fix) and do step 1 for you: put it into its leaf. */
+  const insertRandom = () => {
+    const have = new Set(keysOf(base, cfg.kind));
+    const max = Math.max(99, have.size * 3);
+    let pick: { op: Op; tree: Node } | null = null;
+    for (let i = 0; i < 300; i++) {
+      const key = 1 + Math.floor(Math.random() * max);
+      if (have.has(key)) continue;
+      const o: Op = { type: "insert", key };
+      const steps = trace(base, o, cfg)[0].steps;
+      pick = { op: o, tree: steps[0].tree };
+      if (steps.length > 1) break;
+    }
+    if (!pick) return setMsg("No free key found.");
+    // start from the last correct tree, even if a task was in progress
+    setOp(pick.op); setShowSol(false); setUndo([base]); setRedo([]); setWork(pick.tree);
+    setMsg(""); setHint(false); setFocus(null); setDone("");
+    if (check(base, pick.tree, pick.op, cfg).status === "correct") {
+      setBase(pick.tree); setOp(null); setUndo([]);
+      setDone(`✓ Inserted ${pick.op.key}. Its leaf had room, so nothing else to do.`);
+    }
+  };
+
   const doUndo = () => {
     if (!undo.length) return;
     setRedo((r) => [...r, work]); setWork(undo[undo.length - 1]); setUndo((u) => u.slice(0, -1)); setMsg("");
@@ -378,12 +412,15 @@ function Trainer() {
           </select>
         </label>
         <label>
-          Max degree
-          <select value={cfg.m} onChange={(e) => reset({ ...cfg, m: +e.target.value })}>
-            {[3, 4, 5, 6, 7, 8, 9].map((m) => <option key={m} value={m}>{m}</option>)}
+          Max keys per node
+          {/* the engine works in degree m (max children) = max keys + 1 */}
+          <select value={cfg.m - 1} onChange={(e) => reset({ ...cfg, m: +e.target.value + 1 })}>
+            {[2, 3, 4, 5, 6, 7, 8].map((k) => <option key={k} value={k}>{k}</option>)}
           </select>
         </label>
         <span className="grow" />
+        <button onClick={insertRandom} title="Puts a new key into its leaf. You do the rest.">Insert random</button>
+        <i className="sep" />
         <button disabled={!undo.length} onClick={doUndo} title="⌘Z">Undo</button>
         <button disabled={!redo.length} onClick={doRedo} title="⇧⌘Z">Redo</button>
         <button disabled={!op} onClick={() => { setWork(base); setOp(null); setUndo([]); setRedo([]); setShowSol(false); setMsg(""); }}>Start over</button>
@@ -393,18 +430,19 @@ function Trainer() {
       </header>
 
       <div className="status">
-        <div className="status-row">
-          {op ? (
-            <>
-              <b className="task">{verb(op)} {op.key}</b>
-              {pos && <span className="progress">Step {pos.done} of {pos.total} done</span>}
-              {done && <span className="ok small">{done}</span>}
-            </>
-          ) : (
-            <span className={done ? "ok" : "muted"}>{done ? `${done} Click + or × for the next task.` : "Click + between keys to insert a key, or × on a key to delete it. The app then checks every step."}</span>
-          )}
-          <span className="muted small limits">Each node holds {minKeys(cfg.m)} to {cfg.m - 1} keys. The root can hold fewer.</span>
-        </div>
+        {(op || done) && (
+          <div className="status-row">
+            {op ? (
+              <>
+                <b className="task">{verb(op)} {op.key}</b>
+                {pos && <span className="progress">Step {pos.done} of {pos.total} done</span>}
+                {done && <span className="ok small">{done}</span>}
+              </>
+            ) : (
+              <span className="ok">{done}</span>
+            )}
+          </div>
+        )}
         {op && (
           <div className="status-row">
             {pos && (pos.last
@@ -431,9 +469,7 @@ function Trainer() {
         {showSol && op && <Solution key={`${op.type}${op.key}`} base={base} vs={vs} pick={pos?.variant ?? 0} cfg={cfg} />}
       </div>
       <ul className="gestures">
-        <li title="Click the + between two keys, then type"><kbd>+</kbd> add key</li>
-        <li><kbd>double-click</kbd> edit</li>
-        <li><kbd>×</kbd> remove</li>
+        <li className="gestures-title">How to edit</li>
         <li title="Drag a key up to split its node at that key"><kbd>drag key ↑</kbd> split</li>
         <li title="Drag a parent key down to merge the two children next to it"><kbd>drag key ↓</kbd> merge</li>
         <li title="Drag the first key left, or the last key right. It moves into the neighbor node through the parent."><kbd>drag end key sideways</kbd> borrow into the neighbor</li>

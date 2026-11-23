@@ -4,9 +4,9 @@ type Step = { if?: string; text?: string; go?: number | "stop" };
 type Algo = { slug: string; kind: string; op: string; summary: string; terms: string[]; phases: { title: string; steps: Step[] }[]; note?: string };
 
 const TERMS: Record<string, string> = {
-  m: "The maximum degree. A node can have m children or fewer.",
-  "Maximum keys": "m − 1. A node with more keys must split.",
-  "Minimum keys": "⌈m / 2⌉ − 1. This rule applies to all nodes except the root.",
+  "Max keys": "The most keys a node can hold. You set it at the top of the trainer. A node with more keys must split.",
+  "Min keys": "Half of max keys, rounded down. This rule applies to all nodes except the root.",
+  Children: "An internal node always has one more child than it has keys.",
   Separator: "A key in an internal node. It divides the keys of the child on its left from the keys of the child on its right.",
   Sibling: "A node next to this node, below the same parent.",
   "Leaf pointer": "Each leaf points to the next leaf on its right. The last leaf points to nothing.",
@@ -16,7 +16,7 @@ const ALGOS: Algo[] = [
   {
     slug: "btree-insert", kind: "B-tree", op: "Insert",
     summary: "Put the key into a leaf. If the leaf has too many keys, split it and move the middle key up.",
-    terms: ["m", "Maximum keys"],
+    terms: ["Max keys", "Children"],
     phases: [
       { title: "Find the leaf", steps: [
         { text: "Start at the root." },
@@ -26,7 +26,7 @@ const ALGOS: Algo[] = [
         { text: "Put the new key into the leaf. Keep the keys in increasing order." },
       ] },
       { title: "Split a full node", steps: [
-        { if: "The node has m − 1 keys or fewer", go: "stop" },
+        { if: "The node has max keys or fewer", go: "stop" },
         { text: "Select the middle key. If the node has an even number of keys, either middle key is correct." },
         { text: "Split the node in two. The left node gets the keys before the middle key. The right node gets the keys after it." },
         { text: "Give the children to the two new nodes. Each child stays next to the same keys." },
@@ -39,7 +39,7 @@ const ALGOS: Algo[] = [
   {
     slug: "btree-delete", kind: "B-tree", op: "Delete",
     summary: "Remove the key from a leaf. If a node then has too few keys, borrow a key from a sibling or merge with it.",
-    terms: ["Minimum keys", "Separator", "Sibling"],
+    terms: ["Min keys", "Separator", "Sibling"],
     phases: [
       { title: "Find the key", steps: [
         { text: "Find the node that holds the key." },
@@ -51,8 +51,8 @@ const ALGOS: Algo[] = [
         { text: "Remove the predecessor from its leaf. Continue with that leaf." },
       ] },
       { title: "Check the node", steps: [
-        { if: "The node is the root, or it has the minimum number of keys or more", go: "stop" },
-        { if: "No sibling has more than the minimum number of keys", go: 12 },
+        { if: "The node is the root, or it has min keys or more", go: "stop" },
+        { if: "No sibling has more than min keys", go: 12 },
       ] },
       { title: "Borrow from a sibling", steps: [
         { text: "Move the separator between the node and the sibling down into the node." },
@@ -70,7 +70,7 @@ const ALGOS: Algo[] = [
   {
     slug: "bplus-insert", kind: "B+ tree", op: "Insert",
     summary: "Put the key into a leaf. If the leaf has too many keys, split it, copy a key up, and set the leaf pointers.",
-    terms: ["m", "Maximum keys", "Separator", "Leaf pointer"],
+    terms: ["Max keys", "Children", "Separator", "Leaf pointer"],
     phases: [
       { title: "Find the leaf", steps: [
         { text: "Start at the root." },
@@ -80,7 +80,7 @@ const ALGOS: Algo[] = [
         { text: "Put the new key into the leaf. Keep the keys in increasing order." },
       ] },
       { title: "Split a full leaf", steps: [
-        { if: "The leaf has m − 1 keys or fewer", go: "stop" },
+        { if: "The leaf has max keys or fewer", go: "stop" },
         { text: "Split the leaf in two. The left leaf gets the first half of the keys. The right leaf gets the remaining keys." },
         { text: "Copy the first key of the right leaf up into the parent. This key also stays in the right leaf." },
         { text: "Set the pointer of the right leaf to the leaf that the old leaf pointed to." },
@@ -88,7 +88,7 @@ const ALGOS: Algo[] = [
         { if: "The leaf was the root", text: "Make a new root. The new root holds only the copied key.", go: "stop" },
       ] },
       { title: "Split a full internal node", steps: [
-        { if: "The parent has m − 1 keys or fewer", go: "stop" },
+        { if: "The parent has max keys or fewer", go: "stop" },
         { text: "Split the parent as in a B-tree. The middle key moves up. It does not stay in the node." },
         { if: "The node was the root", text: "Make a new root. The new root holds only the key that moved up.", go: "stop" },
         { text: "Continue with the next parent.", go: 10 },
@@ -98,15 +98,15 @@ const ALGOS: Algo[] = [
   {
     slug: "bplus-delete", kind: "B+ tree", op: "Delete",
     summary: "Remove the key from its leaf. If the leaf then has too few keys, borrow a key from a sibling leaf or merge with it.",
-    terms: ["Minimum keys", "Separator", "Sibling", "Leaf pointer"],
+    terms: ["Min keys", "Separator", "Sibling", "Leaf pointer"],
     phases: [
       { title: "Remove the key", steps: [
         { text: "Find the leaf that holds the key. All keys are in the leaves." },
         { text: "Remove the key from the leaf." },
       ] },
       { title: "Check the leaf", steps: [
-        { if: "The leaf is the root, or it has the minimum number of keys or more", go: "stop" },
-        { if: "No sibling leaf has more than the minimum number of keys", go: 7 },
+        { if: "The leaf is the root, or it has min keys or more", go: "stop" },
+        { if: "No sibling leaf has more than min keys", go: 7 },
       ] },
       { title: "Borrow from a sibling leaf", steps: [
         { text: "Move the nearest key of the sibling into the leaf." },
@@ -118,7 +118,7 @@ const ALGOS: Algo[] = [
         { text: "Set the pointer of the left leaf to the leaf that the right leaf pointed to." },
       ] },
       { title: "Check the internal nodes", steps: [
-        { if: "The parent is the root, or it has the minimum number of keys or more", go: 12 },
+        { if: "The parent is the root, or it has min keys or more", go: 12 },
         { text: "Borrow or merge as in a B-tree. In internal nodes, the separator moves down. Continue with the next parent.", go: 10 },
         { if: "The root has no keys and one child", text: "That child becomes the new root." },
       ] },
