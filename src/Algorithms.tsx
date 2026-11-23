@@ -1,3 +1,4 @@
+import { type ComponentType, useState } from "react";
 import { IconArrowLeft, IconArrowRight } from "@pierre/icons/beta";
 // Written in ASD-STE100 style: one instruction per sentence, active voice, simple tenses, one word for one thing.
 // A step: optional condition, the action, then where to go next (omitted = the next step).
@@ -128,8 +129,10 @@ const ALGOS: Algo[] = [
   },
 ];
 
-const jump = (n: number) => {
-  const el = document.getElementById(`step-${n}`);
+const termId = (t: string) => `term-${t.toLowerCase().replace(/\s+/g, "-")}`;
+
+const jump = (id: string) => {
+  const el = document.getElementById(id);
   if (!el) return;
   el.scrollIntoView({ behavior: "smooth", block: "center" });
   el.classList.remove("flash");
@@ -137,7 +140,22 @@ const jump = (n: number) => {
   el.classList.add("flash");
 };
 
-export function Algorithms({ slug }: { slug: string }) {
+/** Step text with each term (or its plural) as a link to its definition at the top. */
+function Linked({ text, terms }: { text: string; terms: string[] }) {
+  const re = new RegExp(`\\b(${terms.map((t) => `${t}s?`).join("|")})\\b`, "i");
+  return (
+    <>
+      {text.split(new RegExp(re.source, "gi")).map((part, i) => {
+        const t = terms.find((t) => new RegExp(`^${t}s?$`, "i").test(part));
+        return t ? <a key={i} href={location.hash} className="term-link" onClick={(e) => { e.preventDefault(); jump(termId(t)); }}>{part}</a> : part;
+      })}
+    </>
+  );
+}
+
+// Figure: the animation for one section (passed in by the app, which owns the tree drawing). It reports the step its frame shows.
+export function Algorithms({ slug, Figure }: { slug: string; Figure: ComponentType<{ slug: string; phase: number; onMark: (step?: number) => void }> }) {
+  const [marks, setMarks] = useState<Record<string, number | undefined>>({}); // section -> the step its animation shows now
   const i = Math.max(0, ALGOS.findIndex((a) => a.slug === slug));
   const a = ALGOS[i], prev = ALGOS[i - 1], next = ALGOS[i + 1];
   const name = (x: Algo) => `${x.kind} ${x.op.toLowerCase()}`;
@@ -145,7 +163,7 @@ export function Algorithms({ slug }: { slug: string }) {
   return (
     <div className="algos">
       <nav className="algo-nav">
-        <a href="#" className="link-btn"><IconArrowLeft size={12} /> Trainer</a>
+        <a href={`#${a.slug.split("-")[0]}`} className="link-btn"><IconArrowLeft size={12} /> Trainer</a>
         <div className="tabs" role="tablist">
           {ALGOS.map((x) => (
             <a key={x.slug} role="tab" aria-selected={x === a} className={x === a ? "tab on" : "tab"} href={`#algorithms/${x.slug}`}>{name(x)}</a>
@@ -155,39 +173,42 @@ export function Algorithms({ slug }: { slug: string }) {
 
       <div className="algo-page">
         <article>
-          <h1>{name(a)}</h1>
+          <h1><span className="muted">#</span> {name(a)}</h1>
           <p className="summary">{a.summary}</p>
-          {a.phases.map((p) => (
+          {a.phases.map((p, pi) => (
             <section key={p.title} className="phase">
-              <h2>{p.title}</h2>
+              <div>
+              <h2><span className="muted">##</span> {p.title}</h2>
               <ol className="steps">
                 {p.steps.map((s) => {
                   const k = ++n;
                   return (
-                    <li key={k} id={`step-${k}`} className="step">
-                      <span className="num">{k}</span>
+                    <li key={k} id={`step-${k}`} className={marks[`${a.slug}-${pi}`] === k ? "step on" : "step"}>
+                      <span className="num">{k}.</span>
                       <div className="body">
-                        {s.if && <p className="cond"><span className="if">If</span>{s.if}</p>}
-                        {s.text && <p>{s.text}</p>}
+                        {s.if && <p className="cond"><span className="if">If</span><span><Linked text={s.if} terms={a.terms} /></span></p>}
+                        {s.text && <p><Linked text={s.text} terms={a.terms} /></p>}
                         {s.go === "stop" && <span className="go stop">Stop</span>}
-                        {typeof s.go === "number" && <button className="go" onClick={() => jump(s.go as number)}>Go to step {s.go}</button>}
+                        {typeof s.go === "number" && <button className="go" onClick={() => jump(`step-${s.go}`)}>Go to step {s.go}</button>}
                       </div>
                     </li>
                   );
                 })}
               </ol>
+              </div>
+              <Figure key={`${a.slug}-${pi}`} slug={a.slug} phase={pi} onMark={(m) => setMarks((x) => ({ ...x, [`${a.slug}-${pi}`]: m }))} />
             </section>
           ))}
           {a.note && <p className="note">{a.note}</p>}
+          <section className="terms">
+            <h2><span className="muted">##</span> Terms</h2>
+            <dl>{a.terms.map((t) => <div key={t} id={termId(t)} className="term"><dt>{t}</dt><dd>{TERMS[t]}</dd></div>)}</dl>
+          </section>
           <div className="pager">
             {prev ? <a className="link-btn" href={`#algorithms/${prev.slug}`}><IconArrowLeft size={12} /> {name(prev)}</a> : <span />}
             {next && <a className="link-btn" href={`#algorithms/${next.slug}`}>{name(next)} <IconArrowRight size={12} /></a>}
           </div>
         </article>
-        <aside className="terms">
-          <p className="terms-title">Terms</p>
-          <dl>{a.terms.map((t) => <div key={t}><dt>{t}</dt><dd>{TERMS[t]}</dd></div>)}</dl>
-        </aside>
       </div>
     </div>
   );

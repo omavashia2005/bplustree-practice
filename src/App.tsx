@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { IconArrowDown, IconArrowUp, IconArrows, IconCheck, IconCircleFill, IconPlus, IconX } from "@pierre/icons/beta";
+import { IconArrowDown, IconArrowRight, IconArrowUp, IconArrows, IconArrowsContract, IconCheck, IconCircleFill, IconHome, IconPlus, IconSidebarLeft, IconX } from "@pierre/icons/beta";
 import { Algorithms } from "./Algorithms";
+import mysqlLogo from "./logos/mysql.svg";
+import pgLogo from "./logos/postgresql.svg";
 import {
-  type Cfg, type Node, type Op, type Variant, check, clone, collapseRoot, empty, fmt, follow, isLeaf, keysOf, manual, minKeys, nodeAt, rebuild, shape, trace,
+  type Cfg, type Kind, type Node, type Op, type Variant, check, clone, collapseRoot, empty, fmt, follow, isLeaf, keysOf, leaves, manual, minKeys, node, nodeAt, rebuild, shape, trace,
 } from "./tree";
 
 type Box = { node: Node; path: number[]; x: number; y: number; w: number };
@@ -17,7 +19,7 @@ const CW = 52, NP = 12, CH = 60, GAP = 36, LEVEL = 108, PAD = 28;
 
 function layout(root: Node) {
   const boxes: Box[] = [];
-  const edges: { x1: number; y1: number; x2: number; y2: number }[] = [];
+  const edges: { to: number; x1: number; y1: number; x2: number; y2: number }[] = []; // to: the child's node id
   const spans = new Map<Node, number>();
   const nodeW = (n: Node) => Math.max(1, n.keys.length) * CW + 2 * NP;
   const kidsW = (n: Node): number => n.children.reduce((s, c) => s + span(c), 0) + GAP * Math.max(0, n.children.length - 1);
@@ -39,12 +41,64 @@ function layout(root: Node) {
       // pointers sit on key boundaries (spread evenly if the counts don't match mid-edit)
       const inner = w - 2 * NP;
       const px = box.x + NP + (n.children.length === 1 ? inner / 2 : (inner * i) / (n.children.length - 1));
-      edges.push({ x1: px, y1: box.y + CH, x2: cb.x + cb.w / 2, y2: cb.y });
+      edges.push({ to: c.id, x1: px, y1: box.y + CH, x2: cb.x + cb.w / 2, y2: cb.y });
     });
     return box;
   };
   place(root, [], PAD, 0);
   return { boxes, edges, w: span(root) + 2 * PAD + 20, h: depth * LEVEL + CH + 2 * PAD };
+}
+
+type Layout = ReturnType<typeof layout>;
+const TWEEN_MS = 260;
+const ease = (t: number) => 1 - (1 - t) ** 3;
+
+/** Draws a new layout by sliding nodes and edges from where they were drawn last, so edits glide instead of jumping. */
+function useTween(target: Layout): Layout {
+  const drawn = useRef(target);
+  const [anim, setAnim] = useState<{ from: Layout; start: number } | null>(null);
+  const [, frame] = useState(0);
+  // before paint, so the new layout is never shown for a frame before the tween starts
+  useLayoutEffect(() => {
+    if (drawn.current !== target && !matchMedia("(prefers-reduced-motion: reduce)").matches) setAnim({ from: drawn.current, start: performance.now() });
+  }, [target]);
+  useEffect(() => {
+    if (!anim) return;
+    let id = requestAnimationFrame(function tick() {
+      if (performance.now() - anim.start >= TWEEN_MS) return setAnim(null);
+      frame((n) => n + 1);
+      id = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(id);
+  }, [anim]);
+  const k = anim ? ease(Math.min(1, (performance.now() - anim.start) / TWEEN_MS)) : 1;
+  if (!anim || k >= 1) return (drawn.current = target);
+  const mix = (a: number, b: number) => a + (b - a) * k;
+  const boxAt = new Map(anim.from.boxes.map((b) => [b.node.id, b]));
+  const edgeAt = new Map(anim.from.edges.map((e) => [e.to, e]));
+  const out: Layout = {
+    ...target,
+    // new nodes and edges start where they end; the rest slide
+    boxes: target.boxes.map((b) => { const f = boxAt.get(b.node.id); return f ? { ...b, x: mix(f.x, b.x), y: mix(f.y, b.y) } : b; }),
+    edges: target.edges.map((e) => { const f = edgeAt.get(e.to); return f ? { ...e, x1: mix(f.x1, e.x1), y1: mix(f.y1, e.y1), x2: mix(f.x2, e.x2), y2: mix(f.y2, e.y2) } : e; }),
+  };
+  return (drawn.current = out);
+}
+
+/** A number that eases to each new value over the same time as the layout tween (so a rescale moves with the nodes). */
+function useEased(v: number) {
+  const a = useRef({ from: v, to: v, start: -Infinity });
+  const [, frame] = useState(0);
+  const now = performance.now();
+  const at = (x: typeof a.current) => x.from + (x.to - x.from) * ease(Math.min(1, (now - x.start) / TWEEN_MS));
+  if (a.current.to !== v) a.current = { from: at(a.current), to: v, start: matchMedia("(prefers-reduced-motion: reduce)").matches ? -Infinity : now };
+  const cur = at(a.current);
+  useEffect(() => {
+    if (cur === a.current.to) return;
+    const id = requestAnimationFrame(() => frame((n) => n + 1));
+    return () => cancelAnimationFrame(id);
+  });
+  return cur;
 }
 
 /** What dropping a dragged key does: up = split there, down = merge the two children next to it, sideways = lend it to the sibling. */
@@ -90,18 +144,32 @@ function Refs({ text, focus }: { text: string; focus?: (keys: string | null) => 
   );
 }
 
-function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?: Edit; say?: (m: string) => void; focus?: string | null }) {
+// noAdd: hide the + slots (a task is open; a new key would start another one)
+function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg; edit?: Edit; say?: (m: string) => void; focus?: string | null; noAdd?: boolean }) {
   const svg = useRef<SVGSVGElement>(null);
   const cancel = useRef(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [typing, setTyping] = useState<Typing | null>(null);
   // while adding a key, draw the node with an empty slot (NaN) where the new key goes
-  let shown = root;
-  if (typing && !typing.replace) {
-    shown = clone(root);
-    nodeAt(shown, typing.path).keys.splice(typing.at, 0, NaN);
-  }
-  const { boxes, edges, w, h } = layout(shown);
+  const shown = useMemo(() => {
+    if (!typing || typing.replace) return root;
+    const t = clone(root);
+    nodeAt(t, typing.path).keys.splice(typing.at, 0, NaN);
+    return t;
+  }, [root, typing]);
+  const { boxes, edges, w, h } = useTween(useMemo(() => layout(shown), [shown]));
+  // the editable tree scales to the page width: up to 1.1x when small, down when wide. By width only, so the feedback
+  // panel growing never resizes it. Overlays scale with it; pointer math divides by the scale.
+  const fit = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState(Infinity);
+  useEffect(() => {
+    const el = fit.current?.parentElement;
+    if (!edit || !el) return;
+    const ro = new ResizeObserver(() => setRoom(el.clientWidth - 32));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [edit]);
+  const scale = useEased(edit ? Math.min(1.1, room / w) : 1);
   const plus = cfg.kind === "bplus";
   const min = minKeys(cfg.m);
   const byId = new Map(boxes.map((b) => [b.node.id, b]));
@@ -124,7 +192,7 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
 
   const pt = (e: React.PointerEvent) => {
     const r = svg.current!.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top };
+    return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale };
   };
   const grab = (e: React.PointerEvent, type: Drag["type"], path: number[], k: number) => {
     if (!edit) return;
@@ -182,8 +250,9 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
   const linkFrom = drag?.type === "link" && drag.on ? boxes.find((b) => b.path.join() === drag.path.join()) : undefined;
   const linkTo = linkFrom && leafAt(drag!);
 
-  return (
-    <div className="canvas" style={{ width: w, height: h, "--w": w } as React.CSSProperties}>
+  const fitted = (canvas: ReactNode) => (edit ? <div ref={fit} className="fit" style={{ width: w * scale, height: h * scale }}>{canvas}</div> : canvas);
+  return fitted(
+    <div className="canvas" style={{ width: w, height: h, "--w": w, ...(scale !== 1 && { transform: `scale(${scale})`, transformOrigin: "0 0" }) } as React.CSSProperties}>
       <svg ref={svg} className={edit ? "tree live" : "tree"} width={w} height={h} viewBox={`0 0 ${w} ${h}`} onPointerMove={move} onPointerUp={drop} onPointerCancel={() => setDrag(null)}>
         <defs>
           <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
@@ -195,7 +264,7 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
             </marker>
           ))}
         </defs>
-        {edges.map((e, i) => <line key={i} {...e} className="edge" />)}
+        {edges.map(({ to, ...e }) => <line key={to} {...e} className="edge" />)}
         {plus &&
           leaves.filter((b) => b.node.next !== undefined).map((b) => {
             const { x: x1, y: y1 } = dot(b), t = byId.get(b.node.next!);
@@ -254,7 +323,7 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
                   )}
                 </g>
               ))}
-              {edit && !typing && n.keys.length > 0 &&
+              {edit && !noAdd && !typing && n.keys.length > 0 &&
                 n.keys.concat(NaN).map((_, j) => (
                   <g key={`g${j}`} className="gap" onClick={() => setTyping({ path: b.path, at: j, replace: false })}>
                     <title>Add a key here</title>
@@ -312,7 +381,19 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
   );
 }
 
-function Solution({ base, vs, pick, cfg, task }: { base: Node; vs: Variant[]; pick: number; cfg: Cfg; task: string }) {
+/** An icon button with a text tooltip, shown on hover and keyboard focus. Escape hides it until the pointer or focus leaves. */
+function IconButton({ label, onClick, expanded, children }: { label: string; onClick: () => void; expanded?: boolean; children: ReactNode }) {
+  const id = useId();
+  const [hush, setHush] = useState(false);
+  return (
+    <span className="tipped">
+      <button className="icon-btn" onClick={onClick} onKeyDown={(e) => e.key === "Escape" && setHush(true)} onMouseLeave={() => setHush(false)} onBlur={() => setHush(false)} aria-label={label} aria-expanded={expanded} aria-describedby={id}>{children}</button>
+      <span role="tooltip" id={id} className="tip" hidden={hush}>{label}</span>
+    </span>
+  );
+}
+
+function Solution({ base, vs, pick, cfg, task, onClose }: { base: Node; vs: Variant[]; pick: number; cfg: Cfg; task: string; onClose: () => void }) {
   // one entry per distinct result; start on the one you are following
   const uniq = useMemo(() => {
     const seen = new Map<string, Variant>();
@@ -329,10 +410,9 @@ function Solution({ base, vs, pick, cfg, task }: { base: Node; vs: Variant[]; pi
     <>
       <div className="sol-head">
         <h3>Solution</h3>
-        <b className="sol-task">{task}</b>
-        <button className="icon-btn" onClick={() => setBig(!big)} aria-label={big ? "Close" : "Expand"} title={big ? "Close (Esc)" : "Expand"}>
-          {big ? <IconX aria-hidden /> : <IconArrows aria-hidden />}
-        </button>
+        <b className="sol-task"><Refs text={task} /></b>
+        <IconButton label={big ? "Shrink" : "Expand"} onClick={() => setBig(!big)}>{big ? <IconArrowsContract aria-hidden /> : <IconArrows aria-hidden />}</IconButton>
+        <IconButton label="Close solution" onClick={onClose}><IconX aria-hidden /></IconButton>
       </div>
       {uniq.length > 1 && (
         <div className="variants small muted">
@@ -376,8 +456,8 @@ function Seg<T extends string | number>({ label, value, options, onChange, col }
   );
 }
 
-function Trainer() {
-  const [cfg, setCfg] = useState<Cfg>({ kind: "bplus", m: 4 });
+function Trainer({ kind }: { kind: Cfg["kind"] }) {
+  const [cfg, setCfg] = useState<Cfg>({ kind, m: 4 });
   const [base, setBase] = useState<Node>(empty); // tree before the current task
   const [work, setWork] = useState<Node>(empty); // what you're editing
   const [op, setOp] = useState<Op | null>(null);
@@ -388,6 +468,7 @@ function Trainer() {
   const [hint, setHint] = useState(false);
   const [showSol, setShowSol] = useState(false);
   const [focus, setFocus] = useState<string | null>(null);
+  const shell = useRef<HTMLDivElement>(null);
 
   const vs = useMemo(() => (op ? trace(base, op, cfg) : []), [base, op, cfg]);
   const pos = op ? follow(vs, base, work, op, cfg) : null;
@@ -419,6 +500,8 @@ function Trainer() {
   };
   const edit: Edit = (fn, intent) => {
     let o = op;
+    // one task at a time: a new key waits until this one is done (deleting or replacing keys can be steps of it)
+    if (o && intent?.type === "insert") return setMsg(`Finish ${verb(o)} ${o.key} first, or press Start over.`);
     if (!o) {
       if (!intent) return setMsg("Start with a key: click + to insert one, or × on a key to delete it.");
       const has = keysOf(base, cfg.kind).includes(intent.key);
@@ -437,6 +520,7 @@ function Trainer() {
 
   /** Pick a key not in the tree (preferring one whose leaf is full, so there is something to fix) and do step 1 for you: put it into its leaf. */
   const insertRandom = () => {
+    if (op) return; // one task at a time
     const have = new Set(keysOf(base, cfg.kind));
     const max = Math.max(99, have.size * 3);
     let pick: { op: Op; tree: Node } | null = null;
@@ -449,7 +533,6 @@ function Trainer() {
       if (steps.length > 1) break;
     }
     if (!pick) return setMsg("No free key found.");
-    // start from the last correct tree, even if a task was in progress
     setOp(pick.op); setShowSol(false); setUndo([base]); setRedo([]); setWork(pick.tree);
     setMsg(""); setHint(false); setFocus(null); setDone("");
     if (check(base, pick.tree, pick.op, cfg).status === "correct") {
@@ -469,77 +552,72 @@ function Trainer() {
     setUndo((u) => [...u, work]); setWork(redo[redo.length - 1]); setRedo((r) => r.slice(0, -1)); setMsg("");
   };
 
+  // picked another tree in the sidebar: same keys, rebuilt as that kind
+  useEffect(() => { if (kind !== cfg.kind) reset({ ...cfg, kind }); }, [kind]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (["INPUT", "SELECT"].includes((e.target as HTMLElement).tagName)) return;
+      // the trainer stays mounted (hidden) on other pages: its shortcuts only work while it is shown
+      if (shell.current?.closest("[hidden]") || ["INPUT", "SELECT"].includes((e.target as HTMLElement).tagName)) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "r") insertRandom();
+      if (e.key === "s" && op) setShowSol((x) => !x);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
   return (
-    <div className="app">
+    <div className="app" ref={shell}>
+      {/* left to right in the order you use it: pick a size, start a task, fix mistakes, get help */}
       <header>
-        <strong className="brand">B-Tree Trainer</strong>
-        <span className="field">
-          Type
-          <Seg label="Type" value={cfg.kind} onChange={(kind) => reset({ ...cfg, kind })} options={[["btree", "B-tree"], ["bplus", "B+ tree"]]} />
-        </span>
         <span className="field">
           Max keys per node
           {/* the engine works in degree m (max children) = max keys + 1 */}
           <Seg label="Max keys per node" value={cfg.m - 1} onChange={(k) => reset({ ...cfg, m: k + 1 })} options={[2, 3, 4, 5, 6, 7, 8].map((k) => [k, String(k)])} />
         </span>
-        <span className="grow" />
-        <button onClick={insertRandom} title="Puts a new key into its leaf. You do the rest.">Insert random</button>
-        <i className="sep" />
-        <button disabled={!undo.length} onClick={doUndo} title="⌘Z">Undo</button>
-        <button disabled={!redo.length} onClick={doRedo} title="⇧⌘Z">Redo</button>
-        <button disabled={!op} onClick={() => { setWork(base); setOp(null); setUndo([]); setRedo([]); setShowSol(false); setMsg(""); }}>Start over</button>
-        <i className="sep" />
-        <button disabled={!op} className={showSol ? "on" : ""} onClick={() => setShowSol((s) => !s)}>{showSol ? "Hide solution" : "See solution"}</button>
-        <a href={`#algorithms/${cfg.kind}-${op?.type ?? "insert"}`} className="link-btn">Algorithms</a>
+        <button className="start" disabled={!!op} onClick={insertRandom} title={op ? "Finish this task first, or press Start over." : "Puts a new key into its leaf. You do the rest."}>Insert random <kbd>R</kbd></button>
+        <span className="group">
+          <button disabled={!undo.length} onClick={doUndo}>Undo <kbd>⌘Z</kbd></button>
+          <button disabled={!redo.length} onClick={doRedo}>Redo <kbd>⇧⌘Z</kbd></button>
+          <button disabled={!op} onClick={() => { setWork(base); setOp(null); setUndo([]); setRedo([]); setShowSol(false); setMsg(""); }}>Start over</button>
+        </span>
+        <button disabled={!op} className={showSol ? "on" : ""} onClick={() => setShowSol((s) => !s)}>{showSol ? "Hide solution" : "See solution"} <kbd>S</kbd></button>
       </header>
 
-      <div className="status">
-        {(op || done) && (
-          <div className="status-row">
-            {op ? (
-              <>
-                <b className="task">{verb(op)} {op.key}</b>
-                {pos && <span className="progress">Step {pos.done} of {pos.total} done</span>}
-                {done && <span className="ok small"><IconCheck size={12} /> {done}</span>}
-              </>
-            ) : (
-              <span className="ok"><IconCheck /> {done}</span>
-            )}
-          </div>
-        )}
-        {op && (
-          <div className="status-row">
-            {pos && (pos.last
-              ? <span className="ok"><IconCheck /> Correct so far. Your last step: <Refs text={pos.last} focus={setFocus} /></span>
-              : <span>Do the first step of the algorithm on the tree below.</span>)}
-            {next && (hint
-              ? <span className="hint">Next step: <Refs text={next} focus={setFocus} /></span>
-              : <button className="small-btn" onClick={() => setHint(true)}>{pos ? "Hint: what is next?" : "Hint: what was the correct step?"}</button>)}
-          </div>
-        )}
-        {msg && <p className="bad msg"><Refs text={msg} focus={setFocus} /></p>}
-        {errors.length > 0 && (
-          <div className="errors">
-            <p className="errors-title">Errors</p>
-            <ul>{errors.map((e, i) => <li key={i}><IconX color="var(--bad)" /><span><Refs text={e} focus={setFocus} /></span></li>)}</ul>
-          </div>
-        )}
-      </div>
-
-      <div className="body">
+      <div className={showSol && op ? "body with-sol" : "body"}>
         <main>
-          <TreeView root={work} cfg={cfg} edit={edit} say={setMsg} focus={focus} />
+          <TreeView root={work} cfg={cfg} edit={edit} say={setMsg} focus={focus} noAdd={!!op} />
         </main>
-        {showSol && op && <Solution key={`${op.type}${op.key}`} base={base} vs={vs} pick={pos?.variant ?? 0} cfg={cfg} task={`${verb(op)} ${op.key}`} />}
+        {/* left: the tree, feedback below it. right half: the solution, when open */}
+        {showSol && op && <Solution key={`${op.type}${op.key}`} base={base} vs={vs} pick={pos?.variant ?? 0} cfg={cfg} task={`${verb(op)} [${op.key}]`} onClose={() => setShowSol(false)} />}
+          <aside className="status">
+            {!op && !done && !msg && <p className="muted idle">Start a task: press <kbd>R</kbd>, or click + in the tree to insert a key, or × on a key to delete it.</p>}
+            {op ? (
+              <div className="task-head">
+                <b className="task">{verb(op)} <Refs text={`[${op.key}]`} /></b>
+                {pos && <span className="muted">Step {pos.done} of {pos.total}</span>}
+              </div>
+            ) : done && <p className="log-line"><IconCheck color="var(--ok)" /><span>{done}</span></p>}
+            {op && (
+              // one line per thing to know, in order: what you did, what is wrong, what to do next
+              <ul className="log">
+                {pos && (pos.last
+                  ? <li className="log-line"><IconCheck color="var(--ok)" /><span><Refs text={pos.last} focus={setFocus} /></span></li>
+                  : <li className="log-line"><IconArrowRight color="var(--muted)" /><span>Do the first step of the algorithm on the tree.</span></li>)}
+                {msg && <li className="log-line"><IconX color="var(--bad)" /><span><Refs text={msg} focus={setFocus} /></span></li>}
+                {errors.map((e, i) => <li key={i} className="log-line"><IconX color="var(--bad)" /><span><Refs text={e} focus={setFocus} /></span></li>)}
+                {next && (
+                  <li className="log-line next">
+                    <IconArrowRight color="var(--accent)" />
+                    {hint ? <span><Refs text={next} focus={setFocus} /></span> : <span><button className="small-btn" onClick={() => setHint(true)}>{pos ? "Show the next step" : "Show the correct step"}</button></span>}
+                  </li>
+                )}
+              </ul>
+            )}
+            {!op && msg && <p className="log-line"><IconX color="var(--bad)" /><span><Refs text={msg} focus={setFocus} /></span></p>}
+          </aside>
       </div>
       <ul className="gestures">
         <li className="gestures-title">How to edit</li>
@@ -552,6 +630,289 @@ function Trainer() {
   );
 }
 
+const PAGES: Record<string, string> = { btree: "B-Tree", bplus: "B+ Tree", heap: "Heap Page", row: "Row", lsm: "LSM Tree", postgres: "Postgres", mysql: "MySQL" };
+const POSTGRES = ["bplus", "heap", "row"];
+// a structure's page inside a collection is its own route (so the sidebar highlights one link), showing the same content
+const route = (path: string) => path.replace(/^postgres\//, "");
+const pgOnly = (id: string) => (id === "heap" || id === "row" ? `postgres/${id}` : id);
+
+
+/** A thin rail with the toggle; the full sidebar opens as a panel over the content (the page never resizes). */
+function Sidebar({ at }: { at: string }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    addEventListener("keydown", esc);
+    return () => removeEventListener("keydown", esc);
+  }, [open]);
+  const btn = <IconButton label={open ? "Close sidebar" : "Open sidebar"} onClick={() => setOpen(!open)} expanded={open}><IconSidebarLeft /></IconButton>;
+  const rail = <nav className="rail" aria-label="Sidebar">{btn}</nav>;
+  if (!open) return rail;
+  const link = (path: string, label = PAGES[route(path)], logo?: string) => (
+    <a key={path} href={`#${path}`} onClick={() => setOpen(false)} className={path === at ? "on" : ""} aria-current={path === at ? "page" : undefined}>
+      {logo && <i className="logo" style={{ maskImage: `url(${logo})` }} />}{label}
+    </a>
+  );
+  return (
+    <>
+    {rail}
+    <div className="scrim" onClick={() => setOpen(false)} />
+    <nav className="sidebar">
+      <div className="side-head">
+        <span className="tipped">
+          <a href="#" className="icon-btn home" onClick={() => setOpen(false)} aria-label="Home" aria-describedby="home-tip"><IconHome /></a>
+          <span role="tooltip" id="home-tip" className="tip">Home</span>
+        </span>
+        {btn}
+      </div>
+      <h3>Collections</h3>
+      {link("postgres", undefined, pgLogo)}
+      <div className="sub pg">{POSTGRES.map((id) => link(`postgres/${id}`))}</div>
+      {link("mysql", undefined, mysqlLogo)}
+      <h3>Data structures</h3>
+      {["btree", "bplus", "lsm"].map((id) => link(id))}
+      <h3>Algorithms</h3>
+      {(["btree", "bplus"] as const).map((k) => (
+        <Fragment key={k}>
+          <span className="group">{PAGES[k]}</span>
+          <div className="sub">{link(`algorithms/${k}-insert`, "Insert")}{link(`algorithms/${k}-delete`, "Delete")}</div>
+        </Fragment>
+      ))}
+    </nav>
+    </>
+  );
+}
+
+function Landing() {
+  return (
+    <div className="landing home">
+      <p>
+        <b>Intuitively</b> learn all the <a href="#btree">data structures</a> and <a href="#algorithms/btree-insert">algorithms</a> powering your favorite databases like <a href="#postgres">Postgres</a>, <a href="#mysql">MySQL</a>, and more.
+      </p>
+      <h2><span className="muted">##</span> Popular data structures</h2>
+      <ul>{["btree", "bplus", "heap", "lsm"].map((id) => <li key={id}>- <a href={`#${pgOnly(id)}`}>{PAGES[id]}</a></li>)}</ul>
+    </div>
+  );
+}
+
+/** Cycles 0..n-1 every `ms`, for the looping diagrams. With reduced motion it holds the last frame. */
+function useLoop(n: number, ms = 1400) {
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const [i, setI] = useState(still ? n - 1 : 0);
+  useEffect(() => {
+    if (still) return;
+    const t = setInterval(() => setI((x) => (x + 1) % n), ms);
+    return () => clearInterval(t);
+  }, [n, ms, still]);
+  return i;
+}
+
+/** A Postgres heap page: header and line pointers grow forward, tuples grow back from the end, free space between. */
+function HeapDiagram() {
+  const lps = [136, 180, 224], tuples = [420, 316, 212]; // x centers; line pointer i points at tuple i
+  const k = Math.min(3, useLoop(5)); // tuples on the page: 0, 1, 2, 3, then hold the full page one more beat
+  return (
+    <svg className="tree" width={480} height={170} viewBox="0 0 480 170" role="img" aria-label="Heap page: header, line pointers, free space, tuples">
+      <defs>
+        <marker id="heap-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" className="arrowhead" /></marker>
+      </defs>
+      <g className="node"><rect className="box" x={1} y={1} width={478} height={168} rx={6} /></g>
+      <g className="node"><rect className="box" x={12} y={12} width={96} height={32} rx={4} /><text x={60} y={28}>header</text></g>
+      {lps.slice(0, k).map((x, i) => <g key={x} className="node pop"><rect className="box" x={x - 20} y={12} width={40} height={32} rx={4} /><text x={x} y={28}>{i + 1}</text></g>)}
+      <text className="v" x={86} y={134}>free space</text>
+      {tuples.slice(0, k).map((x, i) => <g key={x} className="node leaf pop"><rect className="box" x={x - 48} y={112} width={96} height={44} rx={4} /><text x={x} y={134}>tuple {i + 1}</text></g>)}
+      {lps.slice(0, k).map((x, i) => <path key={x} className="link pop" d={`M${x},44 C${x},84 ${tuples[i]},72 ${tuples[i]},110`} markerEnd="url(#heap-arrow)" />)}
+    </svg>
+  );
+}
+
+/** A Postgres row (heap tuple): a fixed header, the null bitmap, then the column values in order. */
+function RowDiagram() {
+  const cols: [string, string][] = [["42", "id"], ["'ann'", "name"], ["31", "age"]];
+  const k = Math.min(5, useLoop(6) + 1); // fields shown: header, nulls, then each column
+  return (
+    <svg className="tree" width={484} height={72} viewBox="0 0 484 72" role="img" aria-label="Row: header, null bitmap, column values">
+      <g className="node"><rect className="box" x={12} y={12} width={140} height={48} rx={4} /><text x={82} y={28}>header</text><text className="v" x={82} y={46}>xmin xmax ctid</text></g>
+      {k > 1 && <g className="node pop"><rect className="box" x={160} y={12} width={60} height={48} rx={4} /><text x={190} y={28}>nulls</text><text className="v" x={190} y={46}>000</text></g>}
+      {cols.slice(0, k - 2).map(([v, name], i) => <g key={name} className="node leaf pop"><rect className="box" x={228 + i * 84} y={12} width={76} height={48} rx={4} /><text x={266 + i * 84} y={28}>{v}</text><text className="v" x={266 + i * 84} y={46}>{name}</text></g>)}
+    </svg>
+  );
+}
+
+type Frame = { tree: Node; focus?: string; mark?: number };
+// marks: for each frame, the algorithm step it shows (as numbered on its page, in the scene's own section).
+// A list repeats the frame once per step, for engine steps that do several algorithm steps at once; null drops the frame.
+type Scene = { kind: Kind; tree: Node; op: Op; find?: boolean; steps?: [number, number?]; marks?: (number | number[] | null)[] };
+
+const N = (keys: number[], ...kids: Node[]) => node(keys, kids);
+const linked = (r: Node) => { const ls = leaves(r); ls.forEach((l, i) => { if (ls[i + 1]) l.next = ls[i + 1].id; }); return r; };
+
+/** The nodes a search visits, root first. A B-tree delete stops at the node that holds the key. */
+function searchPath(t: Node, op: Op, kind: Kind) {
+  const out = [t];
+  for (let n = t; !isLeaf(n) && !(kind === "btree" && op.type === "delete" && n.keys.includes(op.key)); out.push(n))
+    n = n.children[n.keys.filter((k) => (kind === "bplus" ? k <= op.key : k < op.key)).length];
+  return out;
+}
+
+/** A scene's frames: the search path (each node highlighted in turn), then the trainer's own solution steps from..to. */
+function framesOf({ kind, tree, op, find, steps, marks }: Scene): Frame[] {
+  const out: Frame[] = find ? searchPath(tree, op, kind).map((n) => ({ tree, focus: fmt(n) })) : [];
+  if (steps) {
+    const all = trace(tree, op, { kind, m: 4 })[0].steps.filter((s) => s.label); // unlabeled = the same edits in another order
+    const [from, to = all.length - 1] = steps;
+    if (!find || from > 0) out.push({ tree: from ? all[from - 1].tree : tree });
+    for (let i = from; i <= to; i++) out.push({ tree: all[i].tree });
+  }
+  if (!marks) return out;
+  if (marks.length !== out.length) throw new Error(`scene has ${out.length} frames but ${marks.length} marks`);
+  return out.flatMap((f, i) => (marks[i] === null ? [] : [marks[i]].flat().map((mark) => ({ ...f, mark: mark! }))));
+}
+
+/**
+ * Shows frames: on a loop, or with `controls` only stepped by hand (a loop next to text you are reading is distracting).
+ * Every frame is drawn at one scale (the largest frame fits the column), so nothing jumps; nodes keep their ids between frames, so only new nodes fade in.
+ */
+function Player({ frames, kind, controls, onFrame }: { frames: Frame[]; kind: Kind; controls?: boolean; onFrame?: (f: Frame) => void }) {
+  const cfg: Cfg = { kind, m: 4 };
+  const sizes = useMemo(() => frames.map((f) => layout(f.tree)), [frames]);
+  const W = Math.max(...sizes.map((s) => s.w)), H = Math.max(...sizes.map((s) => s.h));
+  const [i, setI] = useState(0);
+  const playing = !controls && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  useEffect(() => {
+    if (!playing) return;
+    const t = setInterval(() => setI((x) => (x + 1) % frames.length), 1400);
+    return () => clearInterval(t);
+  }, [playing, frames.length]);
+  const go = (d: number) => setI((x) => (x + d + frames.length) % frames.length);
+  useEffect(() => onFrame?.(frames[i]), [i]);
+  return (
+    <div className="player">
+      <div className="stage" style={{ maxWidth: W, aspectRatio: `${W} / ${H}` }}>
+        <div className="frame" style={{ width: `${(sizes[i].w / W) * 100}%` }}>
+          <TreeView root={frames[i].tree} cfg={cfg} focus={frames[i].focus} />
+        </div>
+      </div>
+      {controls && (
+        <div className="player-bar">
+          <button className="small-btn" onClick={() => go(-1)}>Prev</button>
+          <button className="small-btn" onClick={() => go(1)}>Next</button>
+          <span className="muted small">{i + 1} / {frames.length}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const bplusFrames = framesOf({ kind: "bplus", tree: rebuild([5, 12, 18, 23, 30, 41, 47], { kind: "bplus", m: 4 }), op: { type: "insert", key: 35 }, steps: [0] });
+
+// per algorithm section, the cases you can pick. Together a section's cases visit each of its steps.
+// Trees are built by hand so each one shows its case (with max 3 keys, a node is short only at 0 keys).
+type Case = Scene & { name: string };
+const bt = () => N([30, 60], N([10, 20]), N([40, 50]), N([70]));
+const bt3 = () => N([60], N([20, 40], N([10]), N([30]), N([50])), N([80], N([70, 75]), N([85])));
+const bp = () => linked(N([18, 30], N([5, 12]), N([18, 23]), N([30, 41, 47])));
+const bp3 = () => linked(N([60], N([20, 40], N([10]), N([20]), N([40])), N([80], N([60, 70]), N([80, 90]))));
+const bpDel = () => linked(N([30, 50], N([10, 20]), N([30, 40]), N([50])));
+const bpMerge = () => linked(N([30, 50], N([10, 20]), N([30]), N([50])));
+const ins = (key: number): Op => ({ type: "insert", key });
+const del = (key: number): Op => ({ type: "delete", key });
+const CASES: Record<string, Case[][]> = {
+  "btree-insert": [
+    [
+      { name: "Two levels", kind: "btree", tree: bt(), op: ins(35), find: true, marks: [1, 2] },
+      { name: "Three levels", kind: "btree", tree: bt3(), op: ins(33), find: true, marks: [1, 2, 2] },
+    ],
+    [{ name: "", kind: "btree", tree: bt(), op: ins(35), steps: [0, 0], marks: [3, 3] }],
+    [
+      { name: "Leaf has room", kind: "btree", tree: bt(), op: ins(35), steps: [0, 0], marks: [null, 4] },
+      { name: "Leaf splits", kind: "btree", tree: N([30, 60], N([10, 20]), N([40, 45, 50]), N([70])), op: ins(47), steps: [1], marks: [[4, 5], [6, 7, 8, 10, 4]] },
+      { name: "Root splits", kind: "btree", tree: N([20, 40, 60], N([10]), N([30]), N([50]), N([70, 75, 80])), op: ins(85), steps: [1], marks: [[4, 5], [6, 8, 10, 4, 5], [6, 7, 9]] },
+    ],
+  ],
+  "btree-delete": [
+    [
+      { name: "Key in a leaf", kind: "btree", tree: bt(), op: del(50), find: true, steps: [0, 0], marks: [1, 1, 2] },
+      { name: "Key in an internal node", kind: "btree", tree: bt(), op: del(30), find: true, marks: [1] },
+    ],
+    [{ name: "", kind: "btree", tree: bt(), op: del(30), steps: [0], marks: [3, 4, 5] }],
+    [
+      { name: "Enough keys", kind: "btree", tree: bt(), op: del(50), steps: [0, 0], marks: [null, 6] },
+      { name: "Too few keys", kind: "btree", tree: bt(), op: del(70), steps: [0, 0], marks: [null, [6, 7]] },
+    ],
+    [
+      { name: "Leaf", kind: "btree", tree: bt(), op: del(70), steps: [1], marks: [8, [9, 11]] },
+      { name: "Internal node", kind: "btree", tree: N([40], N([20, 30], N([10]), N([25]), N([35])), N([60], N([50]), N([70]))), op: del(70), steps: [2], marks: [8, [9, 10, 11]] },
+    ],
+    [
+      { name: "Parent has enough keys", kind: "btree", tree: N([30, 60], N([10, 20]), N([40]), N([70])), op: del(70), steps: [1], marks: [12, 14] },
+      { name: "Root shrinks", kind: "btree", tree: N([30], N([10]), N([50])), op: del(50), steps: [1], marks: [12, 13] },
+    ],
+  ],
+  "bplus-insert": [
+    [
+      { name: "Two levels", kind: "bplus", tree: bp(), op: ins(35), find: true, marks: [1, 2] },
+      { name: "Three levels", kind: "bplus", tree: bp3(), op: ins(45), find: true, marks: [1, 2, 2] },
+    ],
+    [{ name: "", kind: "bplus", tree: bp(), op: ins(35), steps: [0, 0], marks: [3, 3] }],
+    [
+      { name: "Leaf has room", kind: "bplus", tree: bp(), op: ins(25), steps: [0, 0], marks: [null, 4] },
+      { name: "Leaf splits", kind: "bplus", tree: bp(), op: ins(35), steps: [1], marks: [4, [5, 6], [7, 8]] },
+      { name: "Root leaf splits", kind: "bplus", tree: N([10, 20, 30]), op: ins(40), steps: [1], marks: [4, [5, 6], [7, 8, 9]] },
+    ],
+    [
+      { name: "Parent has room", kind: "bplus", tree: bp(), op: ins(35), steps: [2, 2], marks: [null, 10] },
+      { name: "Parent splits", kind: "bplus", tree: linked(N([40], N([10, 20, 30], N([5]), N([10]), N([20]), N([30, 32, 35])), N([50], N([40]), N([50])))), op: ins(37), steps: [3], marks: [10, [11, 13, 10]] },
+      { name: "Root splits", kind: "bplus", tree: linked(N([20, 40, 60], N([10]), N([20]), N([40]), N([60, 70, 80]))), op: ins(90), steps: [3], marks: [10, [11, 12]] },
+    ],
+  ],
+  "bplus-delete": [
+    [{ name: "", kind: "bplus", tree: bpDel(), op: del(40), find: true, steps: [0, 0], marks: [1, 1, 2] }],
+    [
+      { name: "Enough keys", kind: "bplus", tree: bpDel(), op: del(40), steps: [0, 0], marks: [null, 3] },
+      { name: "Too few keys", kind: "bplus", tree: bpDel(), op: del(50), steps: [0, 0], marks: [null, [3, 4]] },
+    ],
+    [{ name: "", kind: "bplus", tree: bpDel(), op: del(50), steps: [1], marks: [5, 6] }],
+    [{ name: "", kind: "bplus", tree: bpMerge(), op: del(50), steps: [1], marks: [7, 8, 9] }],
+    [
+      { name: "Parent has enough keys", kind: "bplus", tree: bpMerge(), op: del(50), steps: [2, 2], marks: [null, 10] },
+      { name: "Root shrinks", kind: "bplus", tree: linked(N([40], N([20], N([10]), N([20])), N([60], N([40]), N([60])))), op: del(60), steps: [3], marks: [10, [11, 12]] },
+    ],
+  ],
+};
+const caseFrames = Object.fromEntries(Object.entries(CASES).map(([k, phases]) => [k, phases.map((cs) => cs.map(framesOf))]));
+
+function PhaseFigure({ slug, phase, onMark }: { slug: string; phase: number; onMark: (step?: number) => void }) {
+  const [v, setV] = useState(0);
+  const cases = CASES[slug]?.[phase];
+  if (!cases) return null;
+  return (
+    <div className="player">
+      {cases.length > 1 && <Seg label="Case" value={v} onChange={setV} options={cases.map((c, i) => [i, c.name])} />}
+      <Player key={v} frames={caseFrames[slug][phase][v]} kind={cases[v].kind} controls onFrame={(f) => onMark(f.mark)} />
+    </div>
+  );
+}
+
+const DIAGRAMS: Record<string, () => React.ReactNode> = {
+  bplus: () => <Player frames={bplusFrames} kind="bplus" />,
+  heap: () => <HeapDiagram />,
+  row: () => <RowDiagram />,
+};
+
+// ponytail: placeholder pages (heap, lsm, mysql) until there is content for them
+function Shell({ id }: { id: string }) {
+  return (
+    <div className="landing">
+      <h2>{PAGES[id]}</h2>
+      {id === "postgres"
+        ? <ul>{POSTGRES.map((p) => <li key={p}>- <a href={`#postgres/${p}`}>{PAGES[p]}</a><div className="figure">{DIAGRAMS[p]()}</div></li>)}</ul>
+        : <p className="muted">Coming soon.</p>}
+    </div>
+  );
+}
+
 function App() {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
@@ -559,13 +920,23 @@ function App() {
     addEventListener("hashchange", f);
     return () => removeEventListener("hashchange", f);
   }, []);
-  const algos = hash.startsWith("#algorithms");
-  // keep the trainer mounted so a task in progress survives a visit to the algorithms page
+  const path = hash.slice(1), id = route(path);
+  const algos = path.startsWith("algorithms");
+  // one trainer for #bplus and #postgres/bplus: it keeps the last tree kind picked, and stays mounted so a task in progress survives other pages
+  const [kind, setKind] = useState<Cfg["kind"]>("bplus");
+  if ((id === "btree" || id === "bplus") && id !== kind) setKind(id);
+  const tree = id === "btree" || id === "bplus";
+  const at = algos && !path.includes("/") ? "algorithms/btree-insert" : path; // bare #algorithms shows the first one
+  const home = !tree && !algos && !(id in PAGES);
   return (
-    <>
-      <div hidden={algos}><Trainer /></div>
-      {algos && <Algorithms slug={hash.split("/")[1] ?? ""} />}
-    </>
+    <div className="shell">
+      {!home && <Sidebar at={at} />}
+      <div className="page">
+        <div hidden={!tree}><Trainer kind={kind} /></div>
+        {algos && <Algorithms slug={path.split("/")[1] ?? ""} Figure={PhaseFigure} />}
+        {home ? <Landing /> : !tree && !algos && <Shell id={id} />}
+      </div>
+    </div>
   );
 }
 
