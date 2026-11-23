@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type Cfg, type Node, type Op, check, empty, follow, keysOf, leaves, manual, node, shape, solutions, trace, validate } from "./tree";
+import { type Cfg, type Node, type Op, check, empty, follow, keysOf, leaves, manual, node, rebuild, shape, solutions, trace, validate } from "./tree";
 
 const ins = Array.from({ length: 30 }, (_, i) => ((i * 17) % 31) + 1);
 const del = [...ins].sort((a, b) => ((a * 13) % 37) - ((b * 13) % 37));
@@ -53,4 +53,13 @@ test("a valid tree that the algorithm does not make is wrong", () => {
   const op: Op = { type: "insert", key: 4 };
   expect(check(base, node([2], [node([1]), node([3, 4])]), op, cfg).status).toBe("correct");
   expect(check(base, node([3], [node([1, 2]), node([4])]), op, cfg).status).toBe("wrong");
+});
+
+test("rebuild keeps the keys and makes a valid tree for the new settings", () => {
+  for (const kind of ["btree", "bplus"] as const)
+    for (const m of [3, 5, 9]) {
+      const t = rebuild(ins, { kind, m });
+      expect([...keysOf(t, kind)].sort((a, b) => a - b)).toEqual([...ins].sort((a, b) => a - b));
+      expect(validate(t, { kind, m }, ins)).toEqual([]);
+    }
 });

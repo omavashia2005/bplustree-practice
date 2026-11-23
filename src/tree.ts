@@ -438,3 +438,8 @@ export function check(base: Node, user: Node, op: Op, cfg: Cfg): Verdict {
   if (!hit) return { status: "wrong", errors };
   return { status: "correct", errors, how: sols.length > 1 ? hit.how : undefined };
 }
+
+/** The tree you get by inserting `keys` in ascending order into an empty tree (left-heavy split). */
+// ponytail: ascending order fills nodes about half; bulk-loading would pack them fuller
+export const rebuild = (keys: number[], cfg: Cfg): Node =>
+  [...keys].sort((a, b) => a - b).reduce((t, key) => solutions(t, { type: "insert", key }, cfg)[0].tree, empty());

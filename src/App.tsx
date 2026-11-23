@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Algorithms } from "./Algorithms";
 import {
-  type Cfg, type Node, type Op, type Variant, check, clone, collapseRoot, empty, fmt, follow, isLeaf, keysOf, manual, minKeys, nodeAt, shape, trace,
+  type Cfg, type Node, type Op, type Variant, check, clone, collapseRoot, empty, fmt, follow, isLeaf, keysOf, manual, minKeys, nodeAt, rebuild, shape, trace,
 } from "./tree";
 
 type Box = { node: Node; path: number[]; x: number; y: number; w: number };
@@ -104,6 +104,8 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
   const plus = cfg.kind === "bplus";
   const min = minKeys(cfg.m);
   const byId = new Map(boxes.map((b) => [b.node.id, b]));
+  const leaves = boxes.filter((b) => isLeaf(b.node)); // left to right: layout places nodes in preorder
+  let loops = 0;
 
   const pt = (e: React.PointerEvent) => {
     const r = svg.current!.getBoundingClientRect();
@@ -162,21 +164,34 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
   const tb = typing && boxes.find((b) => b.path.join() === typing.path.join());
 
   return (
-    <div className="canvas" style={{ width: w, height: h }}>
+    <div className="canvas" style={{ width: w, height: h, "--w": w } as React.CSSProperties}>
       <svg ref={svg} className={edit ? "tree live" : "tree"} width={w} height={h} viewBox={`0 0 ${w} ${h}`} onPointerMove={move} onPointerUp={drop} onPointerCancel={() => setDrag(null)}>
         <defs>
           <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M0,0L10,5L0,10z" className="arrowhead" />
           </marker>
+          {["ok", "bad"].map((c) => (
+            <marker key={c} id={`arrow-${c}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,0L10,5L0,10z" className={`arrowhead ${c}`} />
+            </marker>
+          ))}
         </defs>
         {edges.map((e, i) => <line key={i} {...e} className="edge" />)}
         {plus &&
-          boxes.filter((b) => isLeaf(b.node) && b.node.next !== undefined).map((b) => {
+          leaves.filter((b) => b.node.next !== undefined).map((b) => {
             const x1 = b.x + b.w + 6, y1 = b.y + CH / 2, t = byId.get(b.node.next!);
             if (!t) return <g key={`p${b.node.id}`} className="dangling"><line x1={x1} y1={y1} x2={x1 + 16} y2={y1} /><text x={x1 + 22} y={y1}>?</text></g>;
             const x2 = t.x - 1, y2 = t.y + CH / 2;
-            const d = x2 > x1 && Math.abs(y2 - y1) < 1 ? `M${x1},${y1}L${x2},${y2}` : `M${x1},${y1}C${x1 + 40},${y1 + 46} ${x2 - 40},${y2 + 46} ${x2},${y2}`;
-            return <path key={`p${b.node.id}`} d={d} className="link" markerEnd="url(#arrow)" />;
+            // straight only to the neighbor in the same row; anything else loops under the nodes it would cross
+            const clear = x2 > x1 && t.y === b.y && !boxes.some((o) => o.y === b.y && o.x > b.x && o.x < t.x);
+            let d = `M${x1},${y1}L${x2},${y2}`;
+            if (!clear) {
+              const r = 10, ax = x1 + 14, bx = x2 - 14, s = bx >= ax ? 1 : -1;
+              const yb = Math.max(b.y, t.y) + CH + 18 + 8 * loops++; // stacked so two loops never share a line
+              d = `M${x1},${y1}H${ax - r}Q${ax},${y1} ${ax},${y1 + r}V${yb - r}Q${ax},${yb} ${ax + s * r},${yb}H${bx - s * r}Q${bx},${yb} ${bx},${yb - r}V${y2 + r}Q${bx},${y2} ${bx + r},${y2}H${x2}`;
+            }
+            const ok = leaves[leaves.indexOf(b) + 1] === t;
+            return <path key={`p${b.node.id}`} d={d} className={ok ? "link ok" : "link bad"} markerEnd={ok ? "url(#arrow-ok)" : "url(#arrow-bad)"} />;
           })}
         {boxes.map((b) => {
           const n = b.node, id = b.path.join(".");
@@ -223,7 +238,7 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
                   </g>
                 ))}
               {edit && plus && isLeaf(n) && (
-                <circle className="handle" cx={b.x + b.w + 6} cy={b.y + CH / 2} r={5} onPointerDown={(e) => grab(e, "link", b.path, 0)}>
+                <circle className={n.next === undefined ? "handle" : "handle set"} cx={b.x + b.w + 6} cy={b.y + CH / 2} r={5} onPointerDown={(e) => grab(e, "link", b.path, 0)}>
                   <title>Drag onto the next leaf to set the pointer. Click to clear it.</title>
                 </circle>
               )}
@@ -269,7 +284,7 @@ function TreeView({ root, cfg, edit, say, focus }: { root: Node; cfg: Cfg; edit?
   );
 }
 
-function Solution({ base, vs, pick, cfg }: { base: Node; vs: Variant[]; pick: number; cfg: Cfg }) {
+function Solution({ base, vs, pick, cfg, task }: { base: Node; vs: Variant[]; pick: number; cfg: Cfg; task: string }) {
   // one entry per distinct result; start on the one you are following
   const uniq = useMemo(() => {
     const seen = new Map<string, Variant>();
@@ -278,25 +293,60 @@ function Solution({ base, vs, pick, cfg }: { base: Node; vs: Variant[]; pick: nu
   }, [vs]);
   const start = Math.max(0, uniq.findIndex((v) => shape(v.steps[v.steps.length - 1].tree) === shape(vs[pick].steps[vs[pick].steps.length - 1].tree)));
   const [sel, setSel] = useState<number | null>(null);
+  // big: shown in a modal over the whole page instead of the side panel
+  const [big, setBig] = useState(false);
   const v = uniq[sel ?? start];
-  return (
-    <aside className="solution">
-      <h3>Solution</h3>
+  const steps = v.steps.filter((s) => s.label);
+  const content = (
+    <>
+      <div className="sol-head">
+        <h3>Solution</h3>
+        <b className="sol-task">{task}</b>
+        <button className="icon-btn" onClick={() => setBig(!big)} aria-label={big ? "Close" : "Expand"} title={big ? "Close (Esc)" : "Expand"}>
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <path d={big ? "M4 4l8 8M12 4l-8 8" : "M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9"} />
+          </svg>
+        </button>
+      </div>
       {uniq.length > 1 && (
-        <label className="small muted">
-          {uniq.length} results are correct. They come from textbook variants:
-          <select value={sel ?? start} onChange={(e) => setSel(+e.target.value)}>
-            {uniq.map((u, i) => <option key={i} value={i}>{u.how}</option>)}
-          </select>
-        </label>
+        <div className="variants small muted">
+          <p>{uniq.length} results are correct. They come from textbook variants:</p>
+          <Seg col label="Variant" value={sel ?? start} onChange={setSel} options={uniq.map((u, i) => [i, u.how])} />
+        </div>
       )}
       <ol>
-        <li className="start"><p>The tree before the task.</p><TreeView root={base} cfg={cfg} /></li>
-        {v.steps.filter((s) => s.label).map((s, i) => (
-          <li key={i}><p><Refs text={s.label!} /></p><TreeView root={s.tree} cfg={cfg} /></li>
+        <li><p><span className="num">0</span>The tree before the task.</p><TreeView root={base} cfg={cfg} /></li>
+        {steps.map((s, i) => (
+          <li key={i}><p><span className="num">{i + 1}</span><span><Refs text={s.label!} /></span></p><TreeView root={s.tree} cfg={cfg} /></li>
         ))}
       </ol>
-    </aside>
+    </>
+  );
+  if (!big) return <aside className="solution">{content}</aside>;
+  return (
+    <dialog
+      className="solution big"
+      ref={(d) => { if (d && !d.open) d.showModal(); }}
+      onClose={() => setBig(false)}
+      // a click outside the box lands on the backdrop, which belongs to the dialog
+      onClick={(e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) setBig(false);
+      }}
+    >
+      {content}
+    </dialog>
+  );
+}
+
+/** Toggle buttons in place of a native <select>, so the choices match the rest of the app. */
+function Seg<T extends string | number>({ label, value, options, onChange, col }: { label: string; value: T; options: [T, string][]; onChange: (v: T) => void; col?: boolean }) {
+  return (
+    <div className={col ? "seg col" : "seg"} role="radiogroup" aria-label={label}>
+      {options.map(([o, text]) => (
+        <button key={o} type="button" role="radio" aria-checked={o === value} className={o === value ? "on" : ""} onClick={() => onChange(o)}>{text}</button>
+      ))}
+    </div>
   );
 }
 
@@ -327,8 +377,10 @@ function Trainer() {
     ...(verdict.status === "invalid" && work !== base ? verdict.errors : []),
   ];
 
+  // new settings: the same keys, rebuilt into a tree that follows them (a task in progress is dropped)
   const reset = (c: Cfg) => {
-    setCfg(c); setBase(empty()); setWork(empty()); setOp(null); setUndo([]); setRedo([]);
+    const t = rebuild(keysOf(base, cfg.kind), c);
+    setCfg(c); setBase(t); setWork(t); setOp(null); setUndo([]); setRedo([]);
     setMsg(""); setDone(""); setHint(false); setShowSol(false);
   };
 
@@ -404,20 +456,15 @@ function Trainer() {
     <div className="app">
       <header>
         <strong className="brand">B-Tree Trainer</strong>
-        <label>
+        <span className="field">
           Type
-          <select value={cfg.kind} onChange={(e) => reset({ ...cfg, kind: e.target.value as Cfg["kind"] })}>
-            <option value="btree">B-tree</option>
-            <option value="bplus">B+ tree</option>
-          </select>
-        </label>
-        <label>
+          <Seg label="Type" value={cfg.kind} onChange={(kind) => reset({ ...cfg, kind })} options={[["btree", "B-tree"], ["bplus", "B+ tree"]]} />
+        </span>
+        <span className="field">
           Max keys per node
           {/* the engine works in degree m (max children) = max keys + 1 */}
-          <select value={cfg.m - 1} onChange={(e) => reset({ ...cfg, m: +e.target.value + 1 })}>
-            {[2, 3, 4, 5, 6, 7, 8].map((k) => <option key={k} value={k}>{k}</option>)}
-          </select>
-        </label>
+          <Seg label="Max keys per node" value={cfg.m - 1} onChange={(k) => reset({ ...cfg, m: k + 1 })} options={[2, 3, 4, 5, 6, 7, 8].map((k) => [k, String(k)])} />
+        </span>
         <span className="grow" />
         <button onClick={insertRandom} title="Puts a new key into its leaf. You do the rest.">Insert random</button>
         <i className="sep" />
@@ -466,7 +513,7 @@ function Trainer() {
         <main>
           <TreeView root={work} cfg={cfg} edit={edit} say={setMsg} focus={focus} />
         </main>
-        {showSol && op && <Solution key={`${op.type}${op.key}`} base={base} vs={vs} pick={pos?.variant ?? 0} cfg={cfg} />}
+        {showSol && op && <Solution key={`${op.type}${op.key}`} base={base} vs={vs} pick={pos?.variant ?? 0} cfg={cfg} task={`${verb(op)} ${op.key}`} />}
       </div>
       <ul className="gestures">
         <li className="gestures-title">How to edit</li>
