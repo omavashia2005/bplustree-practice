@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "bun ./index.html",
     "build": "bun build ./index.html --outdir=dist --minify",
-    "test": "bun test"
+    "test": "bun test",
+    "lint:ui": "lintapple http://localhost:3000/ --ready .app; a=$?; lintapple 'http://localhost:3000/#algorithms' --ready .algos; b=$?; exit $((a > b ? a : b))"
   },
   "dependencies": {
     "react": "^19.1.0",
@@ -15,6 +16,7 @@
     "@types/bun": "latest",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "lintapple": "^0.1.24",
     "typescript": "^5.8.0"
   }
 }
