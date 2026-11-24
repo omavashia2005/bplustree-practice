@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { IconArrowDown, IconArrowRight, IconArrowUp, IconArrows, IconArrowsContract, IconCheck, IconCircleFill, IconHome, IconPlus, IconSidebarLeft, IconX } from "@pierre/icons/beta";
+import { IconArrowRight, IconArrows, IconArrowsContract, IconCheck, IconHome, IconPlus, IconSidebarLeft, IconX } from "@pierre/icons/beta";
 import { Algorithms } from "./Algorithms";
 import { HEAP_CASES, HeapPage, HeapPlayer } from "./HeapPage";
 import mysqlLogo from "./logos/mysql.svg";
@@ -156,12 +156,12 @@ function useTween(target: Layout): Tween {
 }
 
 /** A number that eases to each new value over the same time as the layout tween (so a rescale moves with the nodes). */
-function useEased(v: number) {
+function useEased(v: number, snap = false) {
   const a = useRef({ from: v, to: v, start: -Infinity });
   const [, frame] = useState(0);
   const now = performance.now();
   const at = (x: typeof a.current) => x.from + (x.to - x.from) * ease(Math.min(1, (now - x.start) / TWEEN_MS));
-  if (a.current.to !== v) a.current = { from: at(a.current), to: v, start: matchMedia("(prefers-reduced-motion: reduce)").matches ? -Infinity : now };
+  if (a.current.to !== v) a.current = { from: at(a.current), to: v, start: snap || matchMedia("(prefers-reduced-motion: reduce)").matches ? -Infinity : now };
   const cur = at(a.current);
   useEffect(() => {
     if (cur === a.current.to) return;
@@ -249,18 +249,22 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
     return t;
   }, [root, typing, liftKey]);
   const { boxes, edges, w, h, fly, ghosts, cells, born, seam } = useTween(useMemo(() => layout(shown), [shown]));
-  // the editable tree scales to the page width: up to 1.1x when small, down when wide. By width only, so the feedback
-  // panel growing never resizes it. Overlays scale with it; pointer math divides by the scale.
+  // the editable tree scales to fit its area (up to 1.21x when small). The panel below has a fixed height, so feedback
+  // never resizes it. A new area (window resize, browser zoom) applies at once; an edit eases with the nodes.
+  // Overlays scale with it; pointer math divides by the scale.
   const fit = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState(Infinity);
+  const [room, setRoom] = useState({ w: Infinity, h: Infinity });
   useEffect(() => {
     const el = fit.current?.parentElement;
     if (!edit || !el) return;
-    const ro = new ResizeObserver(() => setRoom(el.clientWidth - 32));
+    // narrow screens: the page scrolls and the area grows with the tree, so fitting its height would shrink it forever
+    const ro = new ResizeObserver(() => setRoom({ w: el.clientWidth - 32, h: matchMedia("(max-width: 820px)").matches ? Infinity : el.clientHeight - 32 }));
     ro.observe(el);
     return () => ro.disconnect();
   }, [edit]);
-  const scale = useEased(edit ? Math.min(1.1, room / w) : 1);
+  const lastRoom = useRef(room);
+  const scale = useEased(edit ? Math.min(1.21, room.w / w, room.h / h) : 1, lastRoom.current !== room);
+  lastRoom.current = room;
   const plus = cfg.kind === "bplus";
   const min = minKeys(cfg.m);
   const byId = new Map(boxes.map((b) => [b.node.id, b]));
@@ -575,7 +579,6 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
   const [undo, setUndo] = useState<Node[]>([]);
   const [redo, setRedo] = useState<Node[]>([]);
   const [msg, setMsg] = useState("");
-  const [done, setDone] = useState("");
   const [hint, setHint] = useState(false);
   const [showSol, setShowSol] = useState(false);
   const [focus, setFocus] = useState<string | null>(null);
@@ -597,18 +600,19 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
     ...(verdict.status === "invalid" && work !== base ? verdict.errors : []),
   ];
 
+  const problems = [msg, ...errors].filter(Boolean);
+
   // new settings: the same keys, rebuilt into a tree that follows them (a task in progress is dropped)
   const reset = (c: Cfg) => {
     const t = rebuild(keysOf(base, cfg.kind), c);
     setCfg(c); setBase(t); setWork(t); setOp(null); setUndo([]); setRedo([]);
-    setMsg(""); setDone(""); setHint(false); setShowSol(false);
+    setMsg(""); setHint(false); setShowSol(false);
   };
 
   const set = (next: Node, o: Op | null = op) => {
-    setUndo((u) => [...u, work]); setRedo([]); setWork(next); setMsg(""); setHint(false); setFocus(null); setDone("");
+    setUndo((u) => [...u, work]); setRedo([]); setWork(next); setMsg(""); setHint(false); setFocus(null);
     if (o && check(base, next, o, cfg).status === "correct") {
       setBase(next); setOp(null); setUndo([]); setRedo([]); setShowSol(false);
-      setDone(`${verb(o)} ${o.key} is correct.`);
     }
   };
   const edit: Edit = (fn, intent) => {
@@ -661,10 +665,9 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
     }
     if (!pick) return setMsg("No free key found.");
     setOp(pick.op); setShowSol(false); setUndo([base]); setRedo([]); setWork(pick.tree);
-    setMsg(""); setHint(false); setFocus(null); setDone("");
+    setMsg(""); setHint(false); setFocus(null);
     if (check(base, pick.tree, pick.op, cfg).status === "correct") {
       setBase(pick.tree); setOp(null); setUndo([]);
-      setDone(type === "insert" ? `Inserted ${pick.op.key}. Its leaf had room, so nothing else to do.` : `Deleted ${pick.op.key}. Nothing else to do.`);
     }
   };
 
@@ -723,42 +726,32 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
         <main>
           <TreeView root={work} cfg={cfg} edit={edit} say={setMsg} focus={focus} noAdd={!!op} />
         </main>
-        {/* left: the tree, feedback below it. right half: the solution, when open */}
+        {/* left: the tree, the task panel below it. right half: the solution, when open */}
         {showSol && op && <Solution key={`${op.type}${op.key}`} base={base} vs={vs} pick={pos?.variant ?? 0} cfg={cfg} task={`${verb(op)} [${op.key}]`} onClose={() => setShowSol(false)} />}
-          <aside className="status">
-            {!op && !done && !msg && <p className="muted idle">Start a task: press <kbd>R</kbd> or <kbd>D</kbd>, or click + in the tree to insert a key, or × on a key to delete it.</p>}
+        <aside className="status">
+          <div className="pane-body">
             {op ? (
               <div className="task-head">
                 <b className="task">{verb(op)} <Refs text={`[${op.key}]`} /></b>
                 {pos && <span className="muted">Step {pos.done} of {pos.total}</span>}
               </div>
-            ) : done && <p className="log-line"><IconCheck color="var(--ok)" /><span>{done}</span></p>}
-            {op && (
-              // one line per thing to know, in order: what you did, what is wrong, what to do next
-              <ul className="log">
-                {pos && (pos.last
-                  ? <li className="log-line"><IconCheck color="var(--ok)" /><span><Refs text={pos.last} focus={setFocus} /></span></li>
-                  : <li className="log-line"><IconArrowRight color="var(--muted)" /><span>Do the first step of the algorithm on the tree.</span></li>)}
-                {msg && <li className="log-line"><IconX color="var(--bad)" /><span><Refs text={msg} focus={setFocus} /></span></li>}
-                {errors.map((e, i) => <li key={i} className="log-line"><IconX color="var(--bad)" /><span><Refs text={e} focus={setFocus} /></span></li>)}
-                {next && (
-                  <li className="log-line next">
-                    <IconArrowRight color="var(--accent)" />
-                    {hint ? <span><Refs text={next} focus={setFocus} /></span> : <span><button className="small-btn" onClick={() => setHint(true)}>{pos ? "Show the next step" : "Show the correct step"}</button></span>}
-                  </li>
-                )}
-              </ul>
-            )}
-            {!op && msg && <p className="log-line"><IconX color="var(--bad)" /><span><Refs text={msg} focus={setFocus} /></span></p>}
-          </aside>
+            ) : !problems.length && !work.keys.length && !work.children.length && <p className="muted idle">Start a task: press <kbd>R</kbd> or <kbd>D</kbd>, or click + in the tree to insert a key, or × on a key to delete it. Or just move keys around: nothing is blocked.</p>}
+            {/* one line per thing to know, in order: what you did, what is wrong, what to do next */}
+            <ul className="log">
+              {op && pos && (pos.last
+                ? <li className="log-line"><IconCheck color="var(--ok)" /><span><Refs text={pos.last} focus={setFocus} /></span></li>
+                : <li className="log-line"><IconArrowRight color="var(--muted)" /><span>Do the first step of the algorithm on the tree.</span></li>)}
+              {problems.map((e, i) => <li key={i} className="log-line"><IconX color="var(--bad)" /><span><Refs text={e} focus={setFocus} /></span></li>)}
+              {next && (
+                <li className="log-line next">
+                  <IconArrowRight color="var(--accent)" />
+                  {hint ? <span><Refs text={next} focus={setFocus} /></span> : <span><button className="small-btn" onClick={() => setHint(true)}>{pos ? "Show the next step" : "Show the correct step"}</button></span>}
+                </li>
+              )}
+            </ul>
+          </div>
+        </aside>
       </div>
-      <ul className="gestures">
-        <li className="gestures-title">How to edit</li>
-        <li title="Drag a key up to split its node at that key"><kbd>drag key <IconArrowUp size={12} /></kbd> split</li>
-        <li title="Drag a parent key down to merge the two children next to it"><kbd>drag key <IconArrowDown size={12} /></kbd> merge</li>
-        <li title="Drag the first key left, or the last key right. It moves into the neighbor node through the parent. A node's only key merges the node into the neighbor."><kbd>drag end key sideways</kbd> borrow into the neighbor, or merge</li>
-        {cfg.kind === "bplus" && <li title="Each leaf has a dot on its right. Drag it onto the next leaf. Click the dot to clear the pointer."><kbd>drag <IconCircleFill size={12} color="var(--accent)" /> onto next leaf</kbd> set leaf pointer</li>}
-      </ul>
     </div>
   );
 }

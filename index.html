@@ -106,12 +106,16 @@
       .link-btn { color: var(--text); text-decoration: underline; text-underline-offset: 3px; padding: 5px 4px; }
       .link-btn:hover { color: var(--accent); }
 
-      .status { min-width: 0; max-height: 40vh; display: flex; flex-direction: column; gap: 16px; padding: 20px 32px; overflow: auto; border-top: 1px solid var(--line); line-height: 1.7; font-size: 15px; }
-      .status > * { width: 100%; max-width: 880px; }
-      .status > .idle { margin: auto; max-width: 340px; }
+      /* the bottom panel: the task, what is wrong, what to do next. A fixed share of the window (vh, so it holds at any zoom) */
+      .status { min-width: 0; height: 30vh; display: flex; flex-direction: column; line-height: 1.7; font-size: 15px; }
+      .pane-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding: 16px 32px; }
+      .pane-body > * { width: 100%; max-width: 880px; margin: 0; }
+      /* nothing started yet: the hint sits centered in the panel */
+      .pane-body > .idle { margin: auto; max-width: 420px; text-align: center; line-height: 1.6; }
+      .idle kbd { margin: 0; }
       /* feedback: the task as the title, then one line per thing to know; color only on the icons */
       .task-head { display: flex; align-items: center; gap: 14px; }
-      .status .task { display: inline-flex; align-items: center; gap: 10px; font-size: 24px; line-height: 1.2; }
+      .task { display: inline-flex; align-items: center; gap: 10px; font-size: 24px; line-height: 1.2; }
       .task .ref, .sol-task .ref { font-size: 14px; line-height: 22px; }
       .log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
       .log-line { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 12px; align-items: start; margin: 0; }
@@ -126,15 +130,10 @@
 
       /* the tree on top; feedback (or the solution, in its place) below, only as tall as it needs. The tree is top-aligned, so it never moves */
       .body { flex: 1; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
-      .fit { margin: max(24px, 7vh) auto 24px; }
+      .fit { margin: auto; } /* centered between the header and the panel; the canvas size tweens, so growing a level doesn't jump */
       .fit > .canvas { margin: 0; }
-      main { flex: 1; overflow: auto; padding: 10px 16px; }
-      .gestures { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 20px; list-style: none; margin: 0; padding: 10px 16px; font-size: 12.5px; color: var(--muted); }
+      main { flex: 1; display: flex; overflow: auto; padding: 10px 16px; }
       kbd { font: inherit; font-weight: 600; color: var(--text); margin-right: 4px; }
-      .gestures-title { color: var(--muted); font-weight: 600; }
-      /* nothing to say yet: the hint sits in the middle of the feedback half */
-      .idle { margin: auto; max-width: 340px; text-align: center; line-height: 1.6; }
-      .idle kbd { margin: 0; }
 
       /* solution open: it takes the right half, full height; the tree and feedback share the left */
       .body.with-sol { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
