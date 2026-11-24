@@ -84,38 +84,22 @@ const hex = (b: number) => b.toString(16).padStart(2, "0");
 // each field's color class: the header fields share one
 const tone_ = (f: Field) => (f.pad ? "pad" : f.type ? `c-${f.name}` : "hdr");
 
-/** Bytes in a row of cells, each with a small tag under it. */
-function Cells({ bytes, tags, tone }: { bytes: number[]; tags: string[]; tone: string }) {
-  return <span className="cells">{bytes.map((b, k) => <span key={k} className="cell-b"><span className={`byte ${tone}`}>{hex(b)}</span><small>{tags[k]}</small></span>)}</span>;
+// a run of bytes in the tuple, [from, to): what is hovered, in the cards or the packed grid
+type Span = [number, number];
+type Hover = { onMouseEnter: () => void; onMouseLeave: () => void };
+
+function Conv({ f, hot, hover }: { f: Field & { at: number }; hot: boolean; hover: Hover }) {
+  return <div className={`conv${f.pad ? " pad-card" : ""}${hot ? " hot" : ""}`} {...hover}><ConvBody f={f} /></div>;
 }
 
-/** How one column (or padding) becomes bytes. Integers: the value in hex, then the same bytes reversed, as stored (little-endian). */
-function Conv({ f }: { f: Field & { at: number } }) {
+function ConvBody({ f }: { f: Field & { at: number } }) {
   const n = f.bytes.length, tone = tone_(f);
-  const head = <div className="conv-head"><span className={`swatch ${tone}`} /><b>{f.name}</b>{f.type && <span className="muted">{f.type}</span>}<span className="muted at">byte {f.at}{n > 1 ? `–${f.at + n - 1}` : ""}</span></div>;
-  if (f.pad) return <div className="conv pad-card">{head}<p className="muted">{n} zero byte{n > 1 ? "s" : ""}. {f.note}</p></div>;
-  if (f.type === "text") {
-    const chars = [...f.bytes.slice(1)].map((b) => (b < 128 ? String.fromCharCode(b) : "·"));
-    return (
-      <div className="conv">
-        {head}
-        <div className="conv-row"><span className="lbl">stored</span><Cells bytes={f.bytes} tags={["len", ...chars]} tone={tone} /></div>
-        <p className="muted">{f.note} A text has no byte order: the characters stay in reading order.</p>
-      </div>
-    );
-  }
-  const idx = (k: number) => `b${k}`;
-  return (
-    <div className="conv">
-      {head}
-      <div className="conv-row"><span className="lbl">hex</span><Cells bytes={f.bytes.toReversed()} tags={f.bytes.map((_, k) => idx(n - 1 - k))} tone="plain" /></div>
-      <div className="conv-row"><span className="lbl">stored</span><Cells bytes={f.bytes} tags={f.bytes.map((_, k) => idx(k))} tone={tone} /></div>
-      <p className="muted">
-        {f.value} is 0x{f.bytes.toReversed().map(hex).join("")}. Little-endian: the least significant byte (b0) is stored first.
-        {Number(f.value) < 0 && " A negative number is stored as two's complement, so the high bytes are ff."}
-      </p>
-    </div>
-  );
+  const head = <div className="conv-head"><span className={`swatch ${tone}`} /><b>{f.name}</b>{f.type && <span className="type">{f.type}</span>}<span className="at">byte {f.at}{n > 1 ? `–${f.at + n - 1}` : ""}</span></div>;
+  if (f.pad) return <>{head}<p><b>{n} zero byte{n > 1 ? "s" : ""}.</b> {f.note}</p></>;
+  // the value and its bytes, in the column's color (the same as its bytes in the packed grid)
+  const eq = (v: string, bytes: string) => <p className="conv-eq"><b>{v}</b> = <span className={`eq-val ${tone}`}>{bytes}</span></p>;
+  if (f.type === "text") return <>{head}{eq(`'${f.value}'`, f.bytes.map(hex).join(" "))}<p>{f.note}</p></>;
+  return <>{head}{eq(String(f.value), `0x${f.bytes.toReversed().map(hex).join("")}`)}</>;
 }
 
 /** One tuple's bytes: how each column converts, then all of them packed, 8 to a row (so 8-byte alignment shows as a row start). */
@@ -127,34 +111,57 @@ function TupleBytes({ t, item }: { t: Tuple; item: number }) {
   let at = 0;
   const rows = fs.map((f) => ({ ...f, at: (at += f.bytes.length) - f.bytes.length }));
   const cells = rows.flatMap((f) => f.bytes.map((b) => ({ b, f })));
+  const [hot, setHot] = useState<Span | null>(null);
+  const span = (f: { at: number; bytes: number[] }): Span => [f.at, f.at + f.bytes.length];
+  const HDR: Span = [0, HEADER];
+  const hover = (s: Span, out: Span | null = null): Hover => ({ onMouseEnter: () => setHot(s), onMouseLeave: () => setHot(out) });
+  // a card lights up when the hovered bytes overlap it; a packed byte when it is inside them
+  const over = ([a, z]: Span) => !!hot && hot[0] < z && a < hot[1];
+  const inside = (k: number) => !!hot && hot[0] <= k && k < hot[1];
   return (
+    <>
     <div className="bytes">
       <div className="convs">
-        <div className="conv">
-          <div className="conv-head"><span className="swatch hdr" /><b>header</b><span className="muted at">byte 0–23</span></div>
-          <p className="muted">xmin {t.xmin}, xmax {t.xmax}, ctid (0, {item}), 3 columns. 23 bytes, and 1 byte of padding so the columns start at 24.</p>
-          <details>
-            <summary>Each field</summary>
-            {rows.filter((f) => f.at < HEADER && !f.pad).map((f) => (
-              <div key={f.at} className="conv-row"><span className="lbl">{f.name}</span><Cells bytes={f.bytes} tags={f.bytes.map((_, k) => String(f.at + k))} tone="hdr" /></div>
-            ))}
-          </details>
+        <div className={`conv${over(HDR) ? " hot" : ""}`} {...hover(HDR)}>
+          <div className="conv-head"><span className="swatch hdr" /><b>header</b><span className="at">byte 0–23</span></div>
+          <p>xmin <b>{t.xmin}</b>, xmax <b>{t.xmax}</b>, ctid <b>(0, {item})</b>, 3 columns. 23 bytes, and 1 byte of padding so the columns start at 24.</p>
+          <a className="link-btn" href="#tuple-header" onClick={(e) => { e.preventDefault(); document.getElementById("tuple-header")?.scrollIntoView({ behavior: "smooth" }); }}>Each field, and why it is there ↓</a>
         </div>
-        {rows.filter((f) => f.at >= HEADER).map((f) => <Conv key={f.at} f={f} />)}
+        {rows.filter((f) => f.at >= HEADER).map((f) => <Conv key={f.at} f={f} hot={over(span(f))} hover={hover(span(f))} />)}
       </div>
       <div className="packed">
+        <div className="packed-in">
         <h3>Packed: {len} bytes, {align(len)} on the page</h3>
-        <div className="byte-grid" role="img" aria-label={`${len} bytes of the tuple, 8 per row`}>
+        <div className={`byte-grid${hot ? " has-hot" : ""}`} role="img" aria-label={`${len} bytes of the tuple, 8 per row`} onMouseLeave={() => setHot(null)}>
           {cells.map(({ b, f }, k) => (
             <Fragment key={k}>
               {k % 8 === 0 && <span className="off">{k}</span>}
-              <span className={`byte ${tone_(f)}`} title={`${f.name}${f.type ? ` (${f.type})` : ""}, byte ${k}`}>{hex(b)}</span>
+              <span className={`byte ${tone_(f)}${inside(k) ? " on" : ""}`} title={`${f.name}${f.type ? ` (${f.type})` : ""}, byte ${k}`} onMouseEnter={() => setHot(span(f))}>{hex(b)}</span>
             </Fragment>
           ))}
         </div>
-        <p className="muted small">The tuple starts at byte {t.off} of the page.</p>
+        <p className="small">The tuple starts at byte {t.off} of the page.</p>
+        </div>
       </div>
     </div>
+    <section id="tuple-header" className="heap-log">
+      <h2><span className="muted">##</span> Tuple header</h2>
+      <p className="summary">The first 23 bytes of every tuple, before the columns. Postgres reads them to decide which queries can see the row, and where its columns start.</p>
+      <ol className="hfields">
+              {rows.filter((f) => f.at < HEADER).map((f) => {
+          const n = f.bytes.length;
+          return (
+            <li key={f.at} className={`conv hfield${hot?.[0] === f.at && hot[1] === f.at + n ? " on" : ""}`} {...hover(span(f))}>
+              <div className="conv-head"><span className={`swatch ${tone_(f)}`} /><b>{f.name}</b><span className="type">{n} byte{n > 1 ? "s" : ""}</span><span className="at">byte {f.at}{n > 1 ? `–${f.at + n - 1}` : ""}</span></div>
+              <p className="hf-eq"><b>{f.value}</b> = <span className={`eq-val ${tone_(f)}`}>{f.hex ?? `0x${f.bytes.toReversed().map(hex).join("")}`}</span></p>
+              <p><span className="tag">What</span>{f.note}</p>
+              <p><span className="tag">Why</span>{f.why}</p>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+    </>
   );
 }
 

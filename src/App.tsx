@@ -115,7 +115,11 @@ function keyMove(d: Drag, root: Node, cfg: Cfg): { label: string; run?: (r: Node
   const dir = dx < 0 ? -1 : 1;
   if (!d.path.length) return { label: "the root has no siblings" };
   if (d.k !== (dir < 0 ? 0 : n.keys.length - 1)) return { label: `to lend, drag the ${dir < 0 ? "first" : "last"} key` };
-  const to = [...d.path.slice(0, -1), d.path[d.path.length - 1] + dir];
+  const parent = d.path.slice(0, -1), i = d.path[d.path.length - 1];
+  // moving a node's only key out empties it: that is a merge with the neighbor, not a loan
+  if (n.keys.length === 1 && nodeAt(root, parent).children[i + dir])
+    return { label: `merge with the ${dir < 0 ? "left" : "right"} sibling`, run: (r) => manual.merge(r, parent, dir < 0 ? i - 1 : i, cfg.kind) };
+  const to = [...parent, i + dir];
   return { label: `lend ${key} to the ${dir < 0 ? "left" : "right"} sibling`, run: (r) => manual.borrow(r, to, dir < 0 ? 1 : -1, cfg.kind) };
 }
 
@@ -632,7 +636,7 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
         <li className="gestures-title">How to edit</li>
         <li title="Drag a key up to split its node at that key"><kbd>drag key <IconArrowUp size={12} /></kbd> split</li>
         <li title="Drag a parent key down to merge the two children next to it"><kbd>drag key <IconArrowDown size={12} /></kbd> merge</li>
-        <li title="Drag the first key left, or the last key right. It moves into the neighbor node through the parent."><kbd>drag end key sideways</kbd> borrow into the neighbor</li>
+        <li title="Drag the first key left, or the last key right. It moves into the neighbor node through the parent. A node's only key merges the node into the neighbor."><kbd>drag end key sideways</kbd> borrow into the neighbor, or merge</li>
         {cfg.kind === "bplus" && <li title="Each leaf has a dot on its right. Drag it onto the next leaf. Click the dot to clear the pointer."><kbd>drag <IconCircleFill size={12} color="var(--accent)" /> onto next leaf</kbd> set leaf pointer</li>}
       </ul>
     </div>

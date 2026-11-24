@@ -21,7 +21,9 @@ export const last = <T,>(xs: T[]) => xs[xs.length - 1];
 const le = (n: number, size: number) => Array.from({ length: size }, (_, i) => Number((BigInt.asUintN(size * 8, BigInt(n)) >> BigInt(8 * i)) & 0xffn));
 
 // a run of bytes in a tuple: a header field, a column, or padding
-export type Field = { name: string; type?: string; value?: number | string; bytes: number[]; note: string; pad?: boolean };
+// value: what the bytes mean, as you would write it; hex: how to show the bytes (default: 0x and the bytes, most significant first).
+// note: what the field is; why: why the tuple has it
+export type Field = { name: string; type?: string; value?: number | string; hex?: string; bytes: number[]; note: string; why?: string; pad?: boolean };
 
 /**
  * The tuple's bytes as heap_form_tuple lays them out: the 23-byte header (padded to 24, no null bitmap: no column is null),
@@ -31,14 +33,46 @@ export type Field = { name: string; type?: string; value?: number | string; byte
 export function fields(t: Pick<Tuple, "row" | "xmin" | "xmax">, item: number): Field[] {
   const { id, name, balance } = t.row, text = [...new TextEncoder().encode(name)];
   const out: Field[] = [
-    { name: "t_xmin", bytes: le(t.xmin, 4), note: `Transaction ${t.xmin} inserted it.` },
-    { name: "t_xmax", bytes: le(t.xmax, 4), note: t.xmax ? `Transaction ${t.xmax} deleted it.` : "0: no transaction deleted it." },
-    { name: "t_cid", bytes: le(0, 4), note: "The command number inside the transaction." },
-    { name: "t_ctid", bytes: [0, 0, 0, 0, ...le(item, 2)], note: `(0, ${item}): block 0, item ${item}. An update points it at the new version.` },
-    { name: "t_infomask2", bytes: le(3, 2), note: "The row has 3 columns." },
-    { name: "t_infomask", bytes: le(0x0002 | (t.xmax ? 0 : 0x0800), 2), note: `Flags: has a variable-width column${t.xmax ? "" : ", xmax is not valid"}.` },
-    { name: "t_hoff", bytes: [24], note: "The column data starts at byte 24." },
-    { name: "padding", pad: true, bytes: [0], note: "The header is 23 bytes. The data must start at a multiple of 8." },
+    {
+      name: "t_xmin", bytes: le(t.xmin, 4), value: t.xmin,
+      note: `The ID of the transaction that inserted this row version: ${t.xmin}.`,
+      why: "MVCC. A query sees this row only if transaction " + t.xmin + " committed before the query took its snapshot.",
+    },
+    {
+      name: "t_xmax", bytes: le(t.xmax, 4), value: t.xmax,
+      note: t.xmax ? `The ID of the transaction that deleted this row version: ${t.xmax}.` : "The ID of the transaction that deletes or updates this row version. 0: no transaction did.",
+      why: "A DELETE only writes this field. Queries that started before it still see the row. VACUUM removes the row when no query can see it.",
+    },
+    {
+      name: "t_cid", bytes: le(0, 4), value: 0,
+      note: "The number of the command (statement) inside the transaction that inserted or deleted the row.",
+      why: "A statement must not see rows that its own transaction writes after it starts, for example INSERT INTO t SELECT … FROM t.",
+    },
+    {
+      name: "t_ctid", bytes: [0, 0, 0, 0, ...le(item, 2)], value: `(0, ${item})`, hex: `block 0x00000000, item 0x${le(item, 2).toReversed().map((b) => b.toString(16).padStart(2, "0")).join("")}`,
+      note: `The address of this row version: block (page) 0, line pointer ${item}. 4 bytes of block number, then 2 of item number.`,
+      why: "An UPDATE writes a new version and points this field at it. Postgres follows the chain to find the newest version.",
+    },
+    {
+      name: "t_infomask2", bytes: le(3, 2), value: "3 columns",
+      note: "The number of columns in this tuple (the low 11 bits). The high bits are flags for HOT updates.",
+      why: "ALTER TABLE ADD COLUMN does not rewrite old rows. An old tuple has fewer columns, and Postgres reads the missing ones as NULL or the default.",
+    },
+    {
+      name: "t_infomask", bytes: le(0x0002 | (t.xmax ? 0 : 0x0800), 2), value: t.xmax ? "HASVARWIDTH" : "HASVARWIDTH | XMAX_INVALID",
+      note: `Flags. 0x0002: a column has a variable width (name).${t.xmax ? "" : " 0x0800: xmax is not valid, so no transaction deleted the row."}`,
+      why: "Readers check flags instead of doing the work: no null bitmap to read, no commit log lookup for xmax. Readers also add hint bits here later.",
+    },
+    {
+      name: "t_hoff", bytes: [24], value: 24,
+      note: "The offset of the column data from the start of the tuple.",
+      why: "The header size can change: a row with a NULL gets a null bitmap (1 bit per column) after the 23 bytes.",
+    },
+    {
+      name: "padding", pad: true, bytes: [0], value: "unused",
+      note: "A zero byte.",
+      why: "The column data must start at a multiple of 8, and 23 is not. In a row with a NULL, the null bitmap uses this byte.",
+    },
   ];
   let at = HEADER;
   const col = (name: string, type: string, value: number | string, align: number, bytes: number[], note: string) => {
