@@ -246,6 +246,11 @@
       .stage .canvas { width: 100% !important; height: auto !important; margin: 0; }
       .stage .tree { width: 100%; height: auto; }
       .tree .node { animation: pop 0.3s ease-out; } /* only new nodes: nodes keep their ids across edits */
+      /* split and merge: born nodes slide out of their old node instead of fading in; keys that change nodes fly in accent */
+      .tree .node.born, .tree .node.dying { animation: none; }
+      /* the border of a node splitting or merging, in accent, fading out as the nodes settle */
+      .seam { fill: none; stroke: var(--accent); stroke-width: 2; pointer-events: none; }
+      .cell.fly text { fill: var(--accent); }
       .stage .node rect.box { transition: fill 0.25s, stroke 0.25s; }
       .player .seg { align-self: center; gap: 8px; }
       .player-bar { display: flex; align-items: center; justify-content: center; gap: 8px; font-family: ui-sans-serif, system-ui, sans-serif; }

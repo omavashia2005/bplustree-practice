@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { IconArrowDown, IconArrowRight, IconArrowUp, IconArrows, IconArrowsContract, IconCheck, IconCircleFill, IconHome, IconPlus, IconSidebarLeft, IconX } from "@pierre/icons/beta";
 import { Algorithms } from "./Algorithms";
@@ -52,39 +52,107 @@ function layout(root: Node) {
 }
 
 type Layout = ReturnType<typeof layout>;
-const TWEEN_MS = 260;
+// a node absorbed by a merge, drawn while it slides into the node that took its keys (o: opacity, for one that just vanishes)
+type Ghost = { id: number; x: number; y: number; w: number; leaf: boolean; o: number };
+type Fly = { dx: number; dy: number; away: boolean }; // a key's offset from its slot while it travels; away: it changed nodes
+// cells: nodes splitting or merging; seam: how strongly their borders light up (fades from 1 to 0 over the tween)
+type Tween = Layout & { fly: Map<number, Fly[]>; ghosts: Ghost[]; cells: Set<number>; born: Set<number>; seam: number };
+const TWEEN_MS = 260, MORPH_MS = 380; // morph: nodes were born or absorbed (split, merge)
 const ease = (t: number) => 1 - (1 - t) ** 3;
+// where key i of a box is drawn (center of its column, top of the box)
+const keyX = (b: { x: number }, i: number) => b.x + NP + i * CW + CW / 2;
+type Spot = { x: number; y: number; id: number };
+const spots = (l: Layout) => {
+  const m = new Map<number, Spot[]>();
+  for (const b of l.boxes) b.node.keys.forEach((v, i) => m.set(v, [...(m.get(v) ?? []), { x: keyX(b, i), y: b.y, id: b.node.id }]));
+  return m;
+};
+// the spot of the first of `keys` found in `m`, closest to height y (a B+ key can sit in a leaf and in internal nodes)
+const findKey = (keys: number[], m: Map<number, Spot[]>, y: number) => {
+  for (const [j, v] of keys.entries()) {
+    const c = m.get(v);
+    if (c) return { j, p: c.reduce((a, s) => (Math.abs(s.y - y) < Math.abs(a.y - y) ? s : a)) };
+  }
+};
 
-/** Draws a new layout by sliding nodes and edges from where they were drawn last, so edits glide instead of jumping. */
-function useTween(target: Layout): Layout {
-  const drawn = useRef(target);
-  const [anim, setAnim] = useState<{ from: Layout; start: number } | null>(null);
+/**
+ * Draws a new layout by sliding nodes and edges from where they were drawn last, so edits glide instead of jumping.
+ * Keys fly from their old slot to their new one. Like cell division: a node born in a split starts on top of the keys it
+ * took and pulls away from its old node; a node absorbed by a merge slides into the node that took its keys.
+ * `cells` are the nodes doing either; their borders light up and fade, so the split or merge line is easy to see.
+ */
+function useTween(target: Layout): Tween {
+  const drawn = useRef<Layout>(target), seen = useRef(target);
+  const born = useRef(new Set<number>()).current; // ponytail: only grows; ids are a few hundred numbers per session
+  const tween = useRef<{ from: Layout; start: number; ms: number } | null>(null);
   const [, frame] = useState(0);
-  // before paint, so the new layout is never shown for a frame before the tween starts
-  useLayoutEffect(() => {
-    if (drawn.current !== target && !matchMedia("(prefers-reduced-motion: reduce)").matches) setAnim({ from: drawn.current, start: performance.now() });
-  }, [target]);
+  // a new target starts a tween from whatever is on screen (in render, so the new layout is never painted unanimated)
+  if (seen.current !== target) {
+    seen.current = target;
+    const was = new Set(drawn.current.boxes.map((b) => b.node.id)), is = new Set(target.boxes.map((b) => b.node.id));
+    const morph = was.size !== is.size || [...is].some((id) => !was.has(id));
+    tween.current = matchMedia("(prefers-reduced-motion: reduce)").matches ? null : { from: drawn.current, start: performance.now(), ms: morph ? MORPH_MS : TWEEN_MS };
+  }
+  // while tweening, draw again next frame
   useEffect(() => {
-    if (!anim) return;
-    let id = requestAnimationFrame(function tick() {
-      if (performance.now() - anim.start >= TWEEN_MS) return setAnim(null);
-      frame((n) => n + 1);
-      id = requestAnimationFrame(tick);
-    });
+    if (!tween.current) return;
+    const id = requestAnimationFrame(() => frame((n) => n + 1));
     return () => cancelAnimationFrame(id);
-  }, [anim]);
-  const k = anim ? ease(Math.min(1, (performance.now() - anim.start) / TWEEN_MS)) : 1;
-  if (!anim || k >= 1) return (drawn.current = target);
+  });
+  const anim = tween.current;
+  const t = anim ? Math.min(1, (performance.now() - anim.start) / anim.ms) : 1;
+  if (!anim || t >= 1) {
+    tween.current = null;
+    return { ...(drawn.current = target), fly: new Map(), ghosts: [], cells: new Set(), born, seam: 0 };
+  }
+  const k = ease(t);
   const mix = (a: number, b: number) => a + (b - a) * k;
-  const boxAt = new Map(anim.from.boxes.map((b) => [b.node.id, b]));
-  const edgeAt = new Map(anim.from.edges.map((e) => [e.to, e]));
-  const out: Layout = {
-    ...target,
-    // new nodes and edges start where they end; the rest slide
-    boxes: target.boxes.map((b) => { const f = boxAt.get(b.node.id); return f ? { ...b, x: mix(f.x, b.x), y: mix(f.y, b.y) } : b; }),
-    edges: target.edges.map((e) => { const f = edgeAt.get(e.to); return f ? { ...e, x1: mix(f.x1, e.x1), y1: mix(f.y1, e.y1), x2: mix(f.x2, e.x2), y2: mix(f.y2, e.y2) } : e; }),
+  const from = anim.from, was = spots(from), is = spots(target);
+  const boxAt = new Map(from.boxes.map((b) => [b.node.id, b]));
+  const edgeAt = new Map(from.edges.map((e) => [e.to, e]));
+  const ids = new Set(target.boxes.map((b) => b.node.id));
+  const cells = new Set<number>(), origin = new Map<number, number>(); // origin: the old node a box's keys prefer to fly from
+  const boxes = target.boxes.map((b) => {
+    let f = boxAt.get(b.node.id);
+    origin.set(b.node.id, b.node.id);
+    if (!f) {
+      const hit = findKey(b.node.keys, was, b.y);
+      if (!hit) return b; // made from nothing: it fades in (CSS pop)
+      born.add(b.node.id); cells.add(b.node.id); cells.add(hit.p.id); origin.set(b.node.id, hit.p.id);
+      f = { ...b, x: hit.p.x - CW / 2 - NP - hit.j * CW, y: hit.p.y };
+    }
+    return { ...b, x: mix(f.x, b.x), y: mix(f.y, b.y), w: mix(f.w, b.w) };
+  });
+  const ghosts = from.boxes.filter((f) => !ids.has(f.node.id)).map((f): Ghost => {
+    const hit = findKey(f.node.keys, is, f.y);
+    if (hit) { cells.add(f.node.id); cells.add(hit.p.id); }
+    const end = hit ? { x: hit.p.x - CW / 2 - NP - hit.j * CW, y: hit.p.y } : f;
+    return { id: f.node.id, x: mix(f.x, end.x), y: mix(f.y, end.y), w: f.w, leaf: isLeaf(f.node), o: hit ? 1 : 1 - k };
+  });
+  const fly = new Map<number, Fly[]>();
+  boxes.forEach((b, n) => {
+    const tb = target.boxes[n], o = origin.get(b.node.id);
+    fly.set(b.node.id, b.node.keys.map((v, i) => {
+      const end = { x: keyX(tb, i), y: tb.y }, c = was.get(v) ?? [];
+      // from its own (or its origin) node if it was there, else the nearest old copy
+      const s = c.find((s) => s.id === o) ?? c.reduce<Spot | undefined>((a, s) => (!a || Math.hypot(s.x - end.x, s.y - end.y) < Math.hypot(a.x - end.x, a.y - end.y) ? s : a), undefined);
+      if (!s) return { dx: 0, dy: 0, away: false };
+      return { dx: mix(s.x, end.x) - keyX(b, i), dy: mix(s.y, end.y) - b.y, away: s.id !== o };
+    }));
+  });
+  const at = new Map(boxes.map((b) => [b.node.id, b]));
+  const out = {
+    ...target, boxes,
+    // the canvas grows with the nodes, so a centered tree doesn't jump when a level or a node is added
+    w: mix(from.w, target.w), h: mix(from.h, target.h),
+    // edges follow their child; a new one starts at its child's start
+    edges: target.edges.map((e) => {
+      const f = edgeAt.get(e.to), c = at.get(e.to)!;
+      return f ? { ...e, x1: mix(f.x1, e.x1), y1: mix(f.y1, e.y1), x2: mix(f.x2, e.x2), y2: mix(f.y2, e.y2) } : { ...e, x2: c.x + c.w / 2, y2: c.y };
+    }),
   };
-  return (drawn.current = out);
+  drawn.current = out;
+  return { ...out, fly, ghosts, cells, born, seam: 0.7 * (1 - t) };
 }
 
 /** A number that eases to each new value over the same time as the layout tween (so a rescale moves with the nodes). */
@@ -180,7 +248,7 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
     }
     return t;
   }, [root, typing, liftKey]);
-  const { boxes, edges, w, h } = useTween(useMemo(() => layout(shown), [shown]));
+  const { boxes, edges, w, h, fly, ghosts, cells, born, seam } = useTween(useMemo(() => layout(shown), [shown]));
   // the editable tree scales to the page width: up to 1.1x when small, down when wide. By width only, so the feedback
   // panel growing never resizes it. Overlays scale with it; pointer math divides by the scale.
   const fit = useRef<HTMLDivElement>(null);
@@ -320,8 +388,15 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
               </g>
             );
           })}
-        {boxes.map((b) => {
-          const n = b.node, id = b.path.join(".");
+        {ghosts.map((g) => (
+          <g key={`g${g.id}`} className={`node dying${g.leaf ? " leaf" : ""}`} opacity={g.o}>
+            <rect className="box" x={g.x} y={g.y} width={g.w} height={CH} rx={8} />
+            <rect className="seam" x={g.x} y={g.y} width={g.w} height={CH} rx={8} opacity={seam} />
+          </g>
+        ))}
+        {/* nodes whose keys are in flight draw last, so a key lifting out of a node stays on top of it */}
+        {[...boxes].sort((a, b) => +!!fly.get(a.node.id)?.some((f) => f.away) - +!!fly.get(b.node.id)?.some((f) => f.away)).map((b) => {
+          const n = b.node;
           const real = n.keys.filter((k) => !Number.isNaN(k)); // the empty typing slot does not count yet
           const bad = real.length > cfg.m - 1 || real.some((k, i) => i > 0 && k <= real[i - 1]);
           const low = b.path.length > 0 && real.length < min;
@@ -331,8 +406,9 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
           const col = (i: number) => b.x + NP + i * CW;
           const editing = (i: number) => !!typing?.replace && typing.path.join() === b.path.join() && typing.at === i;
           return (
-            <g key={id} data-keys={fmt(n)} className={`node${isLeaf(n) ? " leaf" : ""}${bad ? " over" : low ? " under" : ""}${focus === fmt(n) || linkTo === b ? " focus" : ""}`}>
+            <g key={n.id} data-keys={fmt(n)} className={`node${isLeaf(n) ? " leaf" : ""}${born.has(n.id) ? " born" : ""}${bad ? " over" : low ? " under" : ""}${focus === fmt(n) || linkTo === b || dropTo === b ? " focus" : ""}`}>
               <rect className="box" x={b.x} y={b.y} width={b.w} height={CH} rx={8} />
+              {cells.has(n.id) && <rect className="seam" x={b.x} y={b.y} width={b.w} height={CH} rx={8} opacity={seam} />}
               {n.keys.length === 0 && (
                 <g className={edit ? "cell click" : "cell"} onClick={() => edit && setTyping({ path: b.path, at: 0, replace: false })}>
                   <rect className="hit" x={b.x + 2} y={b.y + 4} width={b.w - 4} height={CH - 8} rx={5} />
@@ -342,7 +418,10 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
               {n.keys.map((k, i) => Number.isNaN(k) ? (
                 <g key={i} className={lift && dropTo === b ? "cell slot" : "cell typing"}><rect className="hit" x={col(i) + 2} y={b.y + 4} width={CW - 4} height={CH - 8} rx={5} /></g>
               ) : (
-                <g key={i} className={edit ? (editing(i) ? "cell typing" : "cell grab") : "cell"} onPointerDown={(e) => grab(e, "key", b.path, i)} onDoubleClick={() => edit && setTyping({ path: b.path, at: i, replace: true })}>
+                <g
+                  key={i} className={`${edit ? (editing(i) ? "cell typing" : "cell grab") : "cell"}${fly.get(n.id)?.[i]?.away ? " fly" : ""}`}
+                  transform={fly.get(n.id)?.[i] && `translate(${fly.get(n.id)![i].dx} ${fly.get(n.id)![i].dy})`}
+                  onPointerDown={(e) => grab(e, "key", b.path, i)} onDoubleClick={() => edit && setTyping({ path: b.path, at: i, replace: true })}>
                   <rect className="hit" x={col(i) + 2} y={b.y + 4} width={CW - 4} height={CH - 8} rx={5} />
                   <text className="k" x={col(i) + CW / 2} y={ky}>{k}</text>
                   {vals && <text className="v" x={col(i) + CW / 2} y={b.y + 42}>v{k}</text>}
