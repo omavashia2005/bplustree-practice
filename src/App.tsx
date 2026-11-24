@@ -787,7 +787,7 @@ function Sidebar({ at }: { at: string }) {
     <nav className="sidebar">
       <div className="side-head">
         <span className="tipped">
-          <a href="#" className="icon-btn home" onClick={() => setOpen(false)} aria-label="Home" aria-describedby="home-tip"><IconHome /></a>
+          <a href="#home" className="icon-btn home" onClick={() => setOpen(false)} aria-label="Home" aria-describedby="home-tip"><IconHome /></a>
           <span role="tooltip" id="home-tip" className="tip">Home</span>
         </span>
         {btn}
@@ -1070,4 +1070,6 @@ function App() {
   );
 }
 
+// opening the site lands on the Postgres B+ tree; the home page is #home
+if (!location.hash) history.replaceState(null, "", "#postgres/bplus");
 createRoot(document.getElementById("root")!).render(<App />);
