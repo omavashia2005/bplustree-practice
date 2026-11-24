@@ -150,6 +150,12 @@ export const manual = {
     (dir < 0 ? borrowLeft : borrowRight)(p, i, kind);
     return r;
   },
+  /** Free move: key k of one node goes to slot `at` of another. Anything goes; the live check flags what it breaks. */
+  move(r: Node, from: number[], k: number, to: number[], at: number) {
+    const [v] = nodeAt(r, from).keys.splice(k, 1);
+    nodeAt(r, to).keys.splice(at, 0, v);
+    return r;
+  },
   link(r: Node, path: number[], to: number | undefined) {
     nodeAt(r, path).next = to;
     return r;

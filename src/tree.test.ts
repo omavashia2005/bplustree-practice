@@ -63,3 +63,10 @@ test("rebuild keeps the keys and makes a valid tree for the new settings", () =>
       expect(validate(t, { kind, m }, ins)).toEqual([]);
     }
 });
+
+test("free move puts a key in any node and the check flags what breaks", () => {
+  const cfg: Cfg = { kind: "btree", m: 3 };
+  const t = manual.move(node([20], [node([10]), node([30])]), [0], 0, [1], 1);
+  expect(shape(t)).toBe(shape(node([20], [node([]), node([30, 10])])));
+  expect(validate(t, cfg, keysOf(t, "btree")).length).toBeGreaterThan(0);
+});
