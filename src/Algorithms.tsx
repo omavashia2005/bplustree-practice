@@ -1,5 +1,4 @@
 import { type ComponentType, useState } from "react";
-import { IconArrowLeft, IconArrowRight } from "@pierre/icons/beta";
 // Written in ASD-STE100 style: one instruction per sentence, active voice, simple tenses, one word for one thing.
 // A step: optional condition, the action, then where to go next (omitted = the next step).
 type Step = { if?: string; text?: string; go?: number | "stop" };
@@ -222,15 +221,12 @@ function Linked({ text, terms }: { text: string; terms: string[] }) {
 export function Algorithms({ slug, Figure }: { slug: string; Figure: ComponentType<{ slug: string; phase: number; onMark: (step?: number) => void }> }) {
   const [marks, setMarks] = useState<Record<string, number | undefined>>({}); // section -> the step its animation shows now
   const i = Math.max(0, ALGOS.findIndex((a) => a.slug === slug));
-  const a = ALGOS[i], prev = ALGOS[i - 1], next = ALGOS[i + 1];
+  const a = ALGOS[i];
   const name = (x: Algo) => `${x.kind} ${x.op.toLowerCase()}`;
   let n = 0;
   return (
     <div className="algos">
       <nav className="algo-nav">
-        {a.kind === "Heap page"
-          ? <a href="#postgres/heap" className="link-btn"><IconArrowLeft size={12} /> Heap page</a>
-          : <a href={`#${a.slug.split("-")[0]}`} className="link-btn"><IconArrowLeft size={12} /> Trainer</a>}
         <div className="tabs" role="tablist">
           {ALGOS.map((x) => (
             <a key={x.slug} role="tab" aria-selected={x === a} className={x === a ? "tab on" : "tab"} href={`#algorithms/${x.slug}`}>{name(x)}</a>
@@ -271,10 +267,6 @@ export function Algorithms({ slug, Figure }: { slug: string; Figure: ComponentTy
             <h2><span className="muted">##</span> Terms</h2>
             <dl>{a.terms.map((t) => <div key={t} id={termId(t)} className="term"><dt>{t}</dt><dd>{TERMS[t]}</dd></div>)}</dl>
           </section>
-          <div className="pager">
-            {prev ? <a className="link-btn" href={`#algorithms/${prev.slug}`}><IconArrowLeft size={12} /> {name(prev)}</a> : <span />}
-            {next && <a className="link-btn" href={`#algorithms/${next.slug}`}>{name(next)} <IconArrowRight size={12} /></a>}
-          </div>
         </article>
       </div>
     </div>
