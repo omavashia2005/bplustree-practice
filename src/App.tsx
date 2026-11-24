@@ -6,13 +6,14 @@ import { HEAP_CASES, HeapPage, HeapPlayer } from "./HeapPage";
 import mysqlLogo from "./logos/mysql.svg";
 import pgLogo from "./logos/postgresql.svg";
 import {
-  type Cfg, type Kind, type Node, type Op, type Variant, check, clone, collapseRoot, empty, fmt, follow, isLeaf, keysOf, leaves, manual, minKeys, node, nodeAt, rebuild, shape, trace,
+  type Cfg, type Kind, type Node, type Op, type Variant, check, clone, collapseRoot, empty, fmt, follow, isLeaf, keysOf, leaves, manual, minKeys, node, nodeAt, rebuild, shape, trace, validate,
 } from "./tree";
 
 type Box = { node: Node; path: number[]; x: number; y: number; w: number };
 // intent: the task this edit starts when none is active (adding a new key = insert, removing a key = delete)
 type Edit = (fn: (r: Node) => Node, intent?: Op) => void;
-type Drag = { type: "key" | "link"; path: number[]; k: number; x0: number; y0: number; x: number; y: number; on: boolean };
+// over: the node a dragged key hovers and the slot it would drop into
+type Drag = { type: "key" | "link"; path: number[]; k: number; x0: number; y0: number; x: number; y: number; on: boolean; over?: { path: number[]; at: number } };
 type Typing = { path: number[]; at: number; replace: boolean };
 
 // CW: one key column, NP: padding inside a node box, CH: node height (key row + value row)
@@ -102,11 +103,18 @@ function useEased(v: number) {
   return cur;
 }
 
-/** What dropping a dragged key does: up = split there, down = merge the two children next to it, sideways = lend it to the sibling. */
+/**
+ * What dropping a dragged key does: onto another node = move it there (any node, any slot: the live check shows what breaks),
+ * else up = split there, down = merge the two children next to it, sideways = lend it to the sibling.
+ */
 function keyMove(d: Drag, root: Node, cfg: Cfg): { label: string; run?: (r: Node) => Node } | null {
   const dx = d.x - d.x0, dy = d.y - d.y0;
   if (Math.hypot(dx, dy) < 24) return null;
   const n = nodeAt(root, d.path), key = n.keys[d.k];
+  const over = d.over;
+  if (over) {
+    return { label: `move ${key} into ${fmt(nodeAt(root, over.path))}`, run: (r) => manual.move(r, d.path, d.k, over.path, over.at) };
+  }
   if (Math.abs(dy) >= Math.abs(dx)) {
     if (dy < 0) return { label: `split here: ${key} goes up`, run: (r) => manual.split(r, d.path, d.k, cfg.kind) };
     if (isLeaf(n)) return { label: "to merge, drag a key of the parent down" };
@@ -114,8 +122,11 @@ function keyMove(d: Drag, root: Node, cfg: Cfg): { label: string; run?: (r: Node
   }
   const dir = dx < 0 ? -1 : 1;
   if (!d.path.length) return { label: "the root has no siblings" };
-  if (d.k !== (dir < 0 ? 0 : n.keys.length - 1)) return { label: `to lend, drag the ${dir < 0 ? "first" : "last"} key` };
   const parent = d.path.slice(0, -1), i = d.path[d.path.length - 1];
+  const sib = nodeAt(root, parent).children[i + dir];
+  // a middle key can't rotate through the parent: it goes straight into the sibling's near end
+  if (sib && d.k !== (dir < 0 ? 0 : n.keys.length - 1))
+    return { label: `move ${key} into ${fmt(sib)}`, run: (r) => manual.move(r, d.path, d.k, [...parent, i + dir], dir < 0 ? sib.keys.length : 0) };
   // moving a node's only key out empties it: that is a merge with the neighbor, not a loan
   if (n.keys.length === 1 && nodeAt(root, parent).children[i + dir])
     return { label: `merge with the ${dir < 0 ? "left" : "right"} sibling`, run: (r) => manual.merge(r, parent, dir < 0 ? i - 1 : i, cfg.kind) };
@@ -156,12 +167,19 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
   const [drag, setDrag] = useState<Drag | null>(null);
   const [typing, setTyping] = useState<Typing | null>(null);
   // while adding a key, draw the node with an empty slot (NaN) where the new key goes
+  // a dragged key lifts out of its node (the node closes up), and the node it hovers opens an empty slot (NaN) for it
+  const lift = drag?.type === "key" && drag.on ? drag : null;
+  const liftKey = lift && `${lift.path}/${lift.k}/${lift.over ? `${lift.over.path}/${lift.over.at}` : ""}`;
   const shown = useMemo(() => {
-    if (!typing || typing.replace) return root;
+    if ((!typing || typing.replace) && !lift) return root;
     const t = clone(root);
-    nodeAt(t, typing.path).keys.splice(typing.at, 0, NaN);
+    if (typing && !typing.replace) nodeAt(t, typing.path).keys.splice(typing.at, 0, NaN);
+    if (lift) {
+      nodeAt(t, lift.path).keys.splice(lift.k, 1);
+      if (lift.over) nodeAt(t, lift.over.path).keys.splice(lift.over.at, 0, NaN);
+    }
     return t;
-  }, [root, typing]);
+  }, [root, typing, liftKey]);
   const { boxes, edges, w, h } = useTween(useMemo(() => layout(shown), [shown]));
   // the editable tree scales to the page width: up to 1.1x when small, down when wide. By width only, so the feedback
   // panel growing never resizes it. Overlays scale with it; pointer math divides by the scale.
@@ -194,6 +212,8 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
   };
   // the leaf a dragged pointer would land on (with some slack around it), never its own leaf
   const leafAt = (d: Drag) => leaves.find((b) => b.path.join() !== d.path.join() && d.x >= b.x - 10 && d.x <= b.x + b.w + 10 && d.y >= b.y - 10 && d.y <= b.y + CH + 10);
+  // the node a dragged key would drop into, never its own
+  const nodeUnder = (d: Drag) => boxes.find((b) => b.path.join() !== d.path.join() && d.x >= b.x - 6 && d.x <= b.x + b.w + 6 && d.y >= b.y - 6 && d.y <= b.y + CH + 6);
 
   const pt = (e: React.PointerEvent) => {
     const r = svg.current!.getBoundingClientRect();
@@ -211,7 +231,13 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
     const p = pt(e);
     const on = drag.on || Math.hypot(p.x - drag.x0, p.y - drag.y0) > 5;
     if (on && !drag.on) svg.current!.setPointerCapture(e.pointerId);
-    setDrag({ ...drag, ...p, on });
+    const next = { ...drag, ...p, on };
+    if (on && drag.type === "key") {
+      // the slot under the cursor: columns of the drawn node, which already shows the slot, so it doesn't jitter
+      const b = nodeUnder(next), len = b ? b.node.keys.filter((k) => !Number.isNaN(k)).length : 0;
+      next.over = b && { path: b.path, at: Math.max(0, Math.min(len, Math.floor((p.x - b.x - NP) / CW))) };
+    }
+    setDrag(next);
   };
   const drop = () => {
     const d = drag;
@@ -238,7 +264,8 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
     else edit!((r) => manual.addKey(r, t.path, v, t.at), { type: "insert", key: v });
   };
 
-  const mv = drag?.type === "key" && drag.on ? keyMove(drag, root, cfg) : null;
+  const dropTo = lift?.over && boxes.find((b) => b.path.join() === lift.over!.path.join());
+  const mv = lift ? keyMove(lift, root, cfg) : null;
   // the label sits still next to the node: on the side away from the drag (so the moving key never covers it),
   // flipped when that side is off screen
   const sb = mv ? boxes.find((b) => b.path.join() === drag!.path.join()) : undefined;
@@ -313,7 +340,7 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
                 </g>
               )}
               {n.keys.map((k, i) => Number.isNaN(k) ? (
-                <g key={i} className="cell typing"><rect className="hit" x={col(i) + 2} y={b.y + 4} width={CW - 4} height={CH - 8} rx={5} /></g>
+                <g key={i} className={lift && dropTo === b ? "cell slot" : "cell typing"}><rect className="hit" x={col(i) + 2} y={b.y + 4} width={CW - 4} height={CH - 8} rx={5} /></g>
               ) : (
                 <g key={i} className={edit ? (editing(i) ? "cell typing" : "cell grab") : "cell"} onPointerDown={(e) => grab(e, "key", b.path, i)} onDoubleClick={() => edit && setTyping({ path: b.path, at: i, replace: true })}>
                   <rect className="hit" x={col(i) + 2} y={b.y + 4} width={CW - 4} height={CH - 8} rx={5} />
@@ -483,7 +510,9 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
   // off track: the hint is the step the algorithm takes from the state before your last step
   const prev = undo[undo.length - 1];
   const next = pos ? pos.next : op && prev ? (follow(vs, base, prev, op, cfg)?.next ?? null) : null;
-  const errors = !op || !verdict ? [] : [
+  // what is wrong with the tree itself: the task's checks during a task, the structure rules while playing freely
+  const broken = (t: Node) => validate(t, cfg, keysOf(t, cfg.kind));
+  const errors = !op || !verdict ? (op ? [] : broken(work)) : [
     ...(verdict.status === "wrong" ? [`This is a valid ${name}, but the algorithm does not make this tree. Undo, or see the solution.`] : []),
     ...(verdict.status !== "wrong" && !pos ? ["Your last step does not follow the algorithm. Undo it (⌘Z)."] : []),
     ...(verdict.status === "invalid" && work !== base ? verdict.errors : []),
@@ -508,12 +537,21 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
     // one task at a time: a new key waits until this one is done (deleting or replacing keys can be steps of it)
     if (o && intent?.type === "insert") return setMsg(`Finish ${verb(o)} ${o.key} first, or press Start over.`);
     if (!o) {
-      if (!intent) return setMsg("Start with a key: click + to insert one, or × on a key to delete it.");
+      // no task: free play. Any move goes, the tree shows what it breaks. A task starts only from a valid tree
+      if (!intent || broken(base).length) {
+        try {
+          const t = collapseRoot(fn(clone(work)));
+          set(t, null); setBase(t);
+        } catch (e) {
+          setMsg((e as Error).message);
+        }
+        return;
+      }
       const has = keysOf(base, cfg.kind).includes(intent.key);
       if (intent.type === "insert" && has) return setMsg(`${intent.key} is already in the tree.`);
       if (intent.type === "delete" && !has) return setMsg(`${intent.key} is not in the ${cfg.kind === "bplus" ? "leaves" : "tree"}.`);
       o = intent;
-      setOp(o); setShowSol(false);
+      setOp(o); setShowSol(false); setUndo([]); // undoing back past the task's first step cancels it
     }
     try {
       set(collapseRoot(fn(clone(work))), o);
@@ -529,6 +567,7 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
    */
   const randomTask = (type: Op["type"]) => {
     if (op) return; // one task at a time
+    if (broken(base).length) return setMsg("Fix the tree first: a task starts from a valid tree.");
     const keys = keysOf(base, cfg.kind), have = new Set(keys);
     if (type === "delete" && !keys.length) return setMsg("The tree is empty. Insert a key first.");
     const max = Math.max(99, have.size * 3);
@@ -553,12 +592,14 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
   const doUndo = () => {
     if (!undo.length) return;
     setRedo((r) => [...r, work]); setWork(undo[undo.length - 1]); setUndo((u) => u.slice(0, -1)); setMsg("");
+    if (!op) setBase(undo[undo.length - 1]); // free play moves the base along
     // back at the start: the task is cancelled, the next + or × starts a new one
     if (undo.length === 1) { setOp(null); setRedo([]); setShowSol(false); }
   };
   const doRedo = () => {
     if (!redo.length) return;
     setUndo((u) => [...u, work]); setWork(redo[redo.length - 1]); setRedo((r) => r.slice(0, -1)); setMsg("");
+    if (!op) setBase(redo[redo.length - 1]);
   };
 
   // picked another tree in the sidebar: same keys, rebuilt as that kind

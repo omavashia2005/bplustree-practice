@@ -190,6 +190,8 @@
       .cell rect.hit { fill: transparent; }
       .live .cell.grab:hover text, .live .cell.click:hover text { fill: var(--accent); }
       .cell.typing text { opacity: 0; }
+      /* where a dragged key will land: the hovered node opens this slot */
+      .cell.slot rect.hit { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 3; }
       .tree text.k { font-size: 15px; font-weight: 700; }
       .tree text.v { font: 400 13px ui-sans-serif, system-ui, sans-serif; fill: var(--value); }
       .ghost text.v { fill: var(--panel); opacity: 0.8; }
