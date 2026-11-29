@@ -187,6 +187,13 @@
       .node.under rect.box { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 2; }
       .node.focus rect.box { stroke: var(--accent); stroke-width: 3; }
       .cell rect.hit { fill: transparent; }
+      /* cell walls: between keys, between the key and value rows, and between child pointers */
+      .node .div { fill: none; stroke: var(--edge); stroke-width: 1; }
+      .node.leaf .div { stroke: var(--ok); }
+      .node.over .div { stroke: var(--bad); }
+      .node.under .div { stroke: var(--warn); }
+      .ptr-dot circle { fill: var(--edge); }
+      .node:not(.leaf) text.v { font-size: 11px; }
       .live .cell.grab:hover text, .live .cell.click:hover text { fill: var(--accent); }
       .cell.typing text { opacity: 0; }
       /* where a dragged key will land: the hovered node opens this slot */
@@ -249,7 +256,22 @@
       .tree .node.born, .tree .node.dying { animation: none; }
       /* the border of a node splitting or merging, in accent, fading out as the nodes settle */
       .seam { fill: none; stroke: var(--accent); stroke-width: 2; pointer-events: none; }
-      .cell.fly text { fill: var(--accent); }
+      .cell.fly rect.hit { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+      /* a pointer column: clickable (to split pointers there), one too many, or one missing */
+      .pcell { fill: transparent; }
+      .pcell.click { cursor: pointer; }
+      .live .pcell.click:hover { fill: var(--accent-soft); }
+      .pcell.extra { fill: var(--bad-soft); }
+      .pcell.missing { fill: var(--warn-soft); }
+      .ptr-dot { pointer-events: none; }
+      /* a picked split: cells going into the right node (keys and pointers alike), and the key going up */
+      .cell.taken rect.hit, .pcell.taken, .live .pcell.taken:hover { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 3; }
+      .cell.up rect.hit { fill: var(--accent); stroke: var(--accent); stroke-dasharray: none; }
+      .cell.up text.k, .cell.up text.v { fill: var(--panel); }
+      .cell.up.taken rect.hit { fill: var(--accent-soft); stroke-width: 2; }
+      .cell.up.taken text.k { fill: var(--text); } .cell.up.taken text.v { fill: var(--value); }
+      .tree text.up-arrow { fill: var(--accent); font: 700 16px ui-sans-serif, system-ui, sans-serif; }
+      .split { position: absolute; z-index: 2; transform: translate(-50%, 0); font-size: 15px; font-weight: 700; padding: 6px 22px; background: var(--accent); color: var(--panel); border-color: var(--accent); box-shadow: 0 2px 10px rgb(0 0 0 / 0.3); }
       .stage .node rect.box { transition: fill 0.25s, stroke 0.25s; }
       .player .seg { align-self: center; gap: 8px; }
       .player-bar { display: flex; align-items: center; justify-content: center; gap: 8px; font-family: ui-sans-serif, system-ui, sans-serif; }

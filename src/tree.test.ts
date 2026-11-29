@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type Cfg, type Node, type Op, check, empty, follow, keysOf, leaves, manual, node, rebuild, shape, solutions, trace, validate } from "./tree";
+import { type Cfg, type Node, type Op, check, empty, follow, isLeaf, keysOf, leaves, manual, node, rebuild, shape, solutions, splitAt, trace, validate } from "./tree";
 
 const ins = Array.from({ length: 30 }, (_, i) => ((i * 17) % 31) + 1);
 const del = [...ins].sort((a, b) => ((a * 13) % 37) - ((b * 13) % 37));
@@ -69,4 +69,15 @@ test("free move puts a key in any node and the check flags what breaks", () => {
   const t = manual.move(node([20], [node([10]), node([30])]), [0], 0, [1], 1);
   expect(shape(t)).toBe(shape(node([20], [node([]), node([30, 10])])));
   expect(validate(t, cfg, keysOf(t, "btree")).length).toBeGreaterThan(0);
+});
+
+test("splitting keys, then pointers, ends where splitAt does", () => {
+  const kids = () => [5, 15, 25, 35, 45].map((k) => node([k]));
+  const whole = splitAt(node([10, 20, 30, 40], kids()), [], 2, "bplus");
+  let r = manual.splitKeys(node([10, 20, 30, 40], kids()), [], 2, "bplus");
+  expect(r.children[0].children.length).toBe(5);
+  expect(isLeaf(r.children[1])).toBe(false);
+  r = manual.movePointers(r, [0], 3);
+  expect(shape(r)).toBe(shape(whole));
+  expect(r.children[1].inner).toBeUndefined();
 });

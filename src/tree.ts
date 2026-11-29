@@ -1,4 +1,6 @@
-export type Node = { id: number; keys: number[]; children: Node[]; next?: number }; // next: B+ leaf pointer (id of the leaf it points to)
+// next: B+ leaf pointer (id of the leaf it points to). inner: an internal node that has no child pointers yet (its keys
+// were split off, its pointers not), so it is not a leaf
+export type Node = { id: number; keys: number[]; children: Node[]; next?: number; inner?: true };
 export type Kind = "btree" | "bplus";
 export type Cfg = { kind: Kind; m: number }; // m = max degree (max children); max keys = m - 1
 export type Op = { type: "insert" | "delete"; key: number };
@@ -14,7 +16,7 @@ export const clone = (n: Node): Node => structuredClone(n);
 // ponytail: one min-occupancy rule for every non-root node (internal and leaf, B and B+)
 export const minKeys = (m: number) => Math.ceil(m / 2) - 1;
 export const nodeAt = (r: Node, path: number[]) => path.reduce((n, i) => n.children[i], r);
-export const isLeaf = (n: Node) => n.children.length === 0;
+export const isLeaf = (n: Node) => n.children.length === 0 && !n.inner;
 export const leaves = (r: Node): Node[] => (isLeaf(r) ? [r] : r.children.flatMap(leaves));
 export const fmt = (n: Node) => `[${n.keys.join(" ")}]`;
 
@@ -136,6 +138,26 @@ export const manual = {
     return r;
   },
   split: splitAt,
+  /** Split only the keys, as splitAt does. The child pointers all stay in the left node; movePointers hands the right one its share. */
+  splitKeys(r: Node, path: number[], k: number, kind: Kind) {
+    const leaf = isLeaf(nodeAt(r, path));
+    r = splitAt(r, path, k, kind);
+    if (leaf) return r;
+    const at = path.length ? path : [0]; // a split root is now the left child of a new root
+    const p = nodeAt(r, at.slice(0, -1)), i = at[at.length - 1];
+    const right = p.children[i + 1];
+    p.children[i].children.push(...right.children.splice(0));
+    right.inner = true;
+    return r;
+  },
+  /** Child pointers j and after of the node at `path` move to the front of its right sibling. */
+  movePointers(r: Node, path: number[], j: number) {
+    const { s } = sibling(r, path, 1), n = nodeAt(r, path);
+    s.children.unshift(...n.children.splice(j));
+    if (!n.children.length) n.inner = true;
+    delete s.inner;
+    return r;
+  },
   /** Merge the two children on each side of separator k of the node at `path`. */
   merge(r: Node, path: number[], k: number, kind: Kind) {
     mergeWithNext(nodeAt(r, path), k, kind);
@@ -380,6 +402,18 @@ export function follow(vs: Variant[], base: Node, user: Node, op: Op, cfg: Cfg):
       next: vs[vi].steps.slice(j).find((s) => s.label)?.label ?? null,
     };
   };
+  // keys split but pointers not yet: match it as the finished split (the child count check still flags it)
+  const settle = (n: Node): Node => {
+    const kids = n.children.map(settle);
+    for (let i = 1; i < kids.length; i++) {
+      const L = kids[i - 1], c = kids[i], cut = L.keys.length + 1;
+      if (!c.inner || c.children.length || L.children.length <= cut) continue;
+      kids[i - 1] = { ...L, children: L.children.slice(0, cut) };
+      kids[i] = { ...c, children: L.children.slice(cut) };
+    }
+    return { ...n, children: kids };
+  };
+  user = settle(user);
   // pointers are not part of the shape match (you may set them in any order); an exact pointer match picks the later step
   let loose: Progress | null = null;
   for (const [vi, v] of vs.entries()) {

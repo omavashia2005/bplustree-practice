@@ -16,14 +16,20 @@ type Edit = (fn: (r: Node) => Node, intent?: Op) => void;
 type Drag = { type: "key" | "link"; path: number[]; k: number; x0: number; y0: number; x: number; y: number; on: boolean; over?: { path: number[]; at: number } };
 type Typing = { path: number[]; at: number; replace: boolean };
 
-// CW: one key column, NP: padding inside a node box, CH: node height (key row + value row)
-const CW = 52, NP = 12, CH = 60, GAP = 36, LEVEL = 108, PAD = 28;
+// CW: one leaf column, PW: one pointer column of an internal node, CH: node height, KR: the key row at its top. Below it a
+// leaf has a value row (one column per key), an internal node a row of child pointers. Like a textbook node drawing, each
+// row of an internal node is split evenly across it: k keys over k + 1 pointers (more pointers mid-split: extra columns).
+const CW = 52, PW = 44, CH = 60, KR = 34, GAP = 36, LEVEL = 108, PAD = 28;
+const ptrCols = (n: Node) => Math.max(1, n.keys.length + 1, n.children.length);
+const keyW = (b: Box) => (isLeaf(b.node) ? CW : b.w / Math.max(1, b.node.keys.length));
+// where child pointer i leaves a box: the middle of its column
+const ptrX = (b: Box, i: number) => b.x + ((i + 0.5) * b.w) / ptrCols(b.node);
 
 function layout(root: Node) {
   const boxes: Box[] = [];
   const edges: { to: number; x1: number; y1: number; x2: number; y2: number }[] = []; // to: the child's node id
   const spans = new Map<Node, number>();
-  const nodeW = (n: Node) => Math.max(1, n.keys.length) * CW + 2 * NP;
+  const nodeW = (n: Node) => (isLeaf(n) ? Math.max(1, n.keys.length) * CW : Math.max(2, ptrCols(n)) * PW);
   const kidsW = (n: Node): number => n.children.reduce((s, c) => s + span(c), 0) + GAP * Math.max(0, n.children.length - 1);
   const span = (n: Node): number => {
     let s = spans.get(n);
@@ -40,10 +46,7 @@ function layout(root: Node) {
     n.children.forEach((c, i) => {
       const cb = place(c, [...path, i], cx, d + 1);
       cx += span(c) + GAP;
-      // pointers sit on key boundaries (spread evenly if the counts don't match mid-edit)
-      const inner = w - 2 * NP;
-      const px = box.x + NP + (n.children.length === 1 ? inner / 2 : (inner * i) / (n.children.length - 1));
-      edges.push({ to: c.id, x1: px, y1: box.y + CH, x2: cb.x + cb.w / 2, y2: cb.y });
+      edges.push({ to: c.id, x1: ptrX(box, i), y1: box.y + CH, x2: cb.x + cb.w / 2, y2: cb.y });
     });
     return box;
   };
@@ -56,11 +59,12 @@ type Layout = ReturnType<typeof layout>;
 type Ghost = { id: number; x: number; y: number; w: number; leaf: boolean; o: number };
 type Fly = { dx: number; dy: number; away: boolean }; // a key's offset from its slot while it travels; away: it changed nodes
 // cells: nodes splitting or merging; seam: how strongly their borders light up (fades from 1 to 0 over the tween)
-type Tween = Layout & { fly: Map<number, Fly[]>; ghosts: Ghost[]; cells: Set<number>; born: Set<number>; seam: number };
-const TWEEN_MS = 260, MORPH_MS = 380; // morph: nodes were born or absorbed (split, merge)
+// glow: how strongly moving keys light up (1 to 0 with the motion, so nothing stays lit once the nodes settle)
+type Tween = Layout & { fly: Map<number, Fly[]>; ghosts: Ghost[]; cells: Set<number>; born: Set<number>; seam: number; glow: number };
+const TWEEN_MS = 260, MORPH_MS = 650; // morph: nodes were born or absorbed (split, merge)
 const ease = (t: number) => 1 - (1 - t) ** 3;
 // where key i of a box is drawn (center of its column, top of the box)
-const keyX = (b: { x: number }, i: number) => b.x + NP + i * CW + CW / 2;
+const keyX = (b: Box, i: number) => b.x + (i + 0.5) * keyW(b);
 type Spot = { x: number; y: number; id: number };
 const spots = (l: Layout) => {
   const m = new Map<number, Spot[]>();
@@ -90,7 +94,10 @@ function useTween(target: Layout): Tween {
   if (seen.current !== target) {
     seen.current = target;
     const was = new Set(drawn.current.boxes.map((b) => b.node.id)), is = new Set(target.boxes.map((b) => b.node.id));
-    const morph = was.size !== is.size || [...is].some((id) => !was.has(id));
+    // a morph also when a child pointer moves to another node (a split's pointers going over), so it moves as slowly
+    const parent = (l: Layout) => new Map(l.boxes.flatMap((b) => b.node.children.map((c) => [c.id, b.node.id] as const)));
+    const pw = parent(drawn.current), pi = parent(target);
+    const morph = was.size !== is.size || [...is].some((id) => !was.has(id)) || [...pi].some(([c, p]) => pw.has(c) && pw.get(c) !== p);
     tween.current = matchMedia("(prefers-reduced-motion: reduce)").matches ? null : { from: drawn.current, start: performance.now(), ms: morph ? MORPH_MS : TWEEN_MS };
   }
   // while tweening, draw again next frame
@@ -103,7 +110,7 @@ function useTween(target: Layout): Tween {
   const t = anim ? Math.min(1, (performance.now() - anim.start) / anim.ms) : 1;
   if (!anim || t >= 1) {
     tween.current = null;
-    return { ...(drawn.current = target), fly: new Map(), ghosts: [], cells: new Set(), born, seam: 0 };
+    return { ...(drawn.current = target), fly: new Map(), ghosts: [], cells: new Set(), born, seam: 0, glow: 0 };
   }
   const k = ease(t);
   const mix = (a: number, b: number) => a + (b - a) * k;
@@ -119,14 +126,14 @@ function useTween(target: Layout): Tween {
       const hit = findKey(b.node.keys, was, b.y);
       if (!hit) return b; // made from nothing: it fades in (CSS pop)
       born.add(b.node.id); cells.add(b.node.id); cells.add(hit.p.id); origin.set(b.node.id, hit.p.id);
-      f = { ...b, x: hit.p.x - CW / 2 - NP - hit.j * CW, y: hit.p.y };
+      f = { ...b, x: hit.p.x - (hit.j + 0.5) * keyW(b), y: hit.p.y };
     }
     return { ...b, x: mix(f.x, b.x), y: mix(f.y, b.y), w: mix(f.w, b.w) };
   });
   const ghosts = from.boxes.filter((f) => !ids.has(f.node.id)).map((f): Ghost => {
     const hit = findKey(f.node.keys, is, f.y);
     if (hit) { cells.add(f.node.id); cells.add(hit.p.id); }
-    const end = hit ? { x: hit.p.x - CW / 2 - NP - hit.j * CW, y: hit.p.y } : f;
+    const end = hit ? { x: hit.p.x - (hit.j + 0.5) * keyW(f), y: hit.p.y } : f;
     return { id: f.node.id, x: mix(f.x, end.x), y: mix(f.y, end.y), w: f.w, leaf: isLeaf(f.node), o: hit ? 1 : 1 - k };
   });
   const fly = new Map<number, Fly[]>();
@@ -137,7 +144,7 @@ function useTween(target: Layout): Tween {
       // from its own (or its origin) node if it was there, else the nearest old copy
       const s = c.find((s) => s.id === o) ?? c.reduce<Spot | undefined>((a, s) => (!a || Math.hypot(s.x - end.x, s.y - end.y) < Math.hypot(a.x - end.x, a.y - end.y) ? s : a), undefined);
       if (!s) return { dx: 0, dy: 0, away: false };
-      return { dx: mix(s.x, end.x) - keyX(b, i), dy: mix(s.y, end.y) - b.y, away: s.id !== o };
+      return { dx: mix(s.x, end.x) - keyX(b, i), dy: mix(s.y, end.y) - b.y, away: s.id !== b.node.id };
     }));
   });
   const at = new Map(boxes.map((b) => [b.node.id, b]));
@@ -152,7 +159,7 @@ function useTween(target: Layout): Tween {
     }),
   };
   drawn.current = out;
-  return { ...out, fly, ghosts, cells, born, seam: 0.7 * (1 - t) };
+  return { ...out, fly, ghosts, cells, born, seam: 0.7 * (1 - k), glow: 1 - k };
 }
 
 /** A number that eases to each new value over the same time as the layout tween (so a rescale moves with the nodes). */
@@ -173,7 +180,8 @@ function useEased(v: number, snap = false) {
 
 /**
  * What dropping a dragged key does: onto another node = move it there (any node, any slot: the live check shows what breaks),
- * else up = split there, down = merge the two children next to it, sideways = lend it to the sibling.
+ * else up = nothing (to split, click a key or a pointer, then Split: a drag up was too close to a move into the parent),
+ * down = merge the two children next to it, sideways = lend it to the sibling.
  */
 function keyMove(d: Drag, root: Node, cfg: Cfg): { label: string; run?: (r: Node) => Node } | null {
   const dx = d.x - d.x0, dy = d.y - d.y0;
@@ -184,7 +192,7 @@ function keyMove(d: Drag, root: Node, cfg: Cfg): { label: string; run?: (r: Node
     return { label: `move ${key} into ${fmt(nodeAt(root, over.path))}`, run: (r) => manual.move(r, d.path, d.k, over.path, over.at) };
   }
   if (Math.abs(dy) >= Math.abs(dx)) {
-    if (dy < 0) return { label: `split here: ${key} goes up`, run: (r) => manual.split(r, d.path, d.k, cfg.kind) };
+    if (dy < 0) return { label: `to split at ${key}, click it, then Split` };
     if (isLeaf(n)) return { label: "to merge, drag a key of the parent down" };
     return { label: `merge the two children of ${key}`, run: (r) => manual.merge(r, d.path, d.k, cfg.kind) };
   }
@@ -228,16 +236,63 @@ function Refs({ text, focus }: { text: string; focus?: (keys: string | null) => 
   );
 }
 
-// noAdd: hide the + slots (a task is open; a new key would start another one)
-function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg; edit?: Edit; say?: (m: string) => void; focus?: string | null; noAdd?: boolean }) {
+// noAdd: hide the + slots (a task is open; a new key would start another one). onSplit: what the picked split would do, for the panel
+function TreeView({ root, cfg, edit, say, focus, noAdd, onSplit }: { root: Node; cfg: Cfg; edit?: Edit; say?: (m: string) => void; focus?: string | null; noAdd?: boolean; onSplit?: (note: string | null) => void }) {
   const svg = useRef<SVGSVGElement>(null);
   const cancel = useRef(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [typing, setTyping] = useState<Typing | null>(null);
+  // the split point of one node: a key (key), a child pointer (ptr), or both. Split (or Enter) splits there. Any edit drops it.
+  // Keys and pointers split separately or together: keys split off a right node, pointers from ptr on move to it.
+  const [pick, setPick] = useState<{ root: Node; path: number[]; key?: number; ptr?: number } | null>(null);
   // while adding a key, draw the node with an empty slot (NaN) where the new key goes
   // a dragged key lifts out of its node (the node closes up), and the node it hovers opens an empty slot (NaN) for it
   const lift = drag?.type === "key" && drag.on ? drag : null;
   const liftKey = lift && `${lift.path}/${lift.k}/${lift.over ? `${lift.over.path}/${lift.over.at}` : ""}`;
+  const cut = edit && !lift && !typing && pick?.root === root ? pick : null;
+  // Split does it all in one move: a key alone splits keys and pointers the textbook way; a picked pointer cut is used as picked
+  const split = () => cut && edit!((r) => {
+    if (cut.key === undefined) return manual.movePointers(r, cut.path, cut.ptr!);
+    if (cut.ptr === undefined) return manual.split(r, cut.path, cut.key, cfg.kind);
+    r = manual.splitKeys(r, cut.path, cut.key, cfg.kind);
+    // the node split stays as the left half (a split root is now the new root's first child)
+    return manual.movePointers(r, cut.path.length ? cut.path : [0], cut.ptr);
+  });
+  const note = (() => {
+    if (!cut) return null;
+    const n = nodeAt(root, cut.path), { key: k, ptr: j } = cut, leaf = isLeaf(n), plusLeaf = cfg.kind === "bplus" && leaf;
+    const sib = cut.path.length ? nodeAt(root, cut.path.slice(0, -1)).children[cut.path.at(-1)! + 1] : undefined;
+    const keep = (a: number, b?: number) => fmt({ ...n, keys: n.keys.slice(a, b) });
+    const ptrs = j === undefined ? "" : `pointers ${j + 1} to ${n.children.length} move to ${k !== undefined ? "the right node" : sib ? fmt(sib) : "the right sibling"}`;
+    if (k === undefined) return `Split ${fmt(n)}: ${ptrs}.`;
+    return `Split ${fmt(n)} at ${n.keys[k]}: the left node keeps ${keep(0, k)}, ${plusLeaf ? `a copy of ${n.keys[k]}` : n.keys[k]} goes up, the right node gets ${keep(plusLeaf ? k : k + 1)}` +
+      (leaf ? "." : `, ${ptrs || `pointers ${k + 2} to ${n.children.length} move to the right node`}.`);
+  })();
+  useEffect(() => onSplit?.(note), [note]);
+  useEffect(() => () => onSplit?.(null), []);
+  // where a picked split sends each cell: "up" (the picked key; a B+ leaf keeps it on the right too) or "taken" (into the
+  // right node: the keys after it, and the picked pointer and those after it). Unmarked cells stay in the left node.
+  const picked = (b: Box, i: number, ptr = false) => {
+    const at = cut && cut.path.join() === b.path.join() ? cut[ptr ? "ptr" : "key"] : undefined;
+    if (at === undefined || i < at) return "";
+    if (ptr || i > at) return " taken";
+    return plus && isLeaf(b.node) ? " up taken" : " up";
+  };
+  const toggle = (path: number[], i: number, ptr = false) => setPick((p) => {
+    const f = ptr ? "ptr" : "key", same = p?.root === root && p.path.join() === path.join();
+    const next = { ...(same ? p : { root, path }), [f]: same && p[f] === i ? undefined : i };
+    return next.key === undefined && next.ptr === undefined ? null : next;
+  });
+  useEffect(() => {
+    if (!cut) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (svg.current?.closest("[hidden]") || (e.target as HTMLElement).tagName === "INPUT") return;
+      if (e.key === "Enter") { e.preventDefault(); split(); }
+      if (e.key === "Escape") setPick(null);
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  });
   const shown = useMemo(() => {
     if ((!typing || typing.replace) && !lift) return root;
     const t = clone(root);
@@ -248,7 +303,7 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
     }
     return t;
   }, [root, typing, liftKey]);
-  const { boxes, edges, w, h, fly, ghosts, cells, born, seam } = useTween(useMemo(() => layout(shown), [shown]));
+  const { boxes, edges, w, h: lh, fly, ghosts, cells, born, seam, glow } = useTween(useMemo(() => layout(shown), [shown]));
   // the editable tree scales to fit its area (up to 1.21x when small). The panel below has a fixed height, so feedback
   // never resizes it. A new area (window resize, browser zoom) applies at once; an edit eases with the nodes.
   // Overlays scale with it; pointer math divides by the scale.
@@ -263,10 +318,14 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
     return () => ro.disconnect();
   }, [edit]);
   const lastRoom = useRef(room);
+  // the editable tree keeps room under its bottom row for the Split button
+  const h = edit ? lh + 48 : lh;
   const scale = useEased(edit ? Math.min(1.21, room.w / w, room.h / h) : 1, lastRoom.current !== room);
   lastRoom.current = room;
   const plus = cfg.kind === "bplus";
   const min = minKeys(cfg.m);
+  // the key's height in its box: a B-tree's internal key row also holds the record, under the key
+  const keyDy = (n: Node) => (!plus && !isLeaf(n) ? 11 : KR / 2);
   const byId = new Map(boxes.map((b) => [b.node.id, b]));
   const leaves = boxes.filter((b) => isLeaf(b.node)); // left to right: layout places nodes in preorder
   let loops = 0;
@@ -307,7 +366,7 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
     if (on && drag.type === "key") {
       // the slot under the cursor: columns of the drawn node, which already shows the slot, so it doesn't jitter
       const b = nodeUnder(next), len = b ? b.node.keys.filter((k) => !Number.isNaN(k)).length : 0;
-      next.over = b && { path: b.path, at: Math.max(0, Math.min(len, Math.floor((p.x - b.x - NP) / CW))) };
+      next.over = b && { path: b.path, at: Math.max(0, Math.min(len, Math.floor((p.x - b.x) / keyW(b)))) };
     }
     setDrag(next);
   };
@@ -321,7 +380,8 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
       edit((r) => manual.link(r, d.path, t?.node.id));
       return;
     }
-    if (!d.on) return;
+    // a click (no drag) on a key picks it as the split point, a second click drops it
+    if (!d.on) return toggle(d.path, d.k);
     const mv = keyMove(d, root, cfg);
     if (mv?.run) edit(mv.run);
     else if (mv) say?.(mv.label[0].toUpperCase() + mv.label.slice(1) + ".");
@@ -349,6 +409,7 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
     if (above && top - 40 < view.top) above = false;
     else if (!above && top + CH + 40 > view.bottom) above = true;
   }
+  const cutBox = cut && boxes.find((b) => b.path.join() === cut.path.join());
   const tb = typing && boxes.find((b) => b.path.join() === typing.path.join());
   // dragging a pointer: it snaps to the leaf under the cursor and shows the arrow it will make
   const linkFrom = drag?.type === "link" && drag.on ? boxes.find((b) => b.path.join() === drag.path.join()) : undefined;
@@ -406,29 +467,48 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
           const low = b.path.length > 0 && real.length < min;
           // B-tree nodes all hold records; a B+ tree keeps records only in its leaves (internal keys are copies)
           const vals = !plus || isLeaf(n);
-          const ky = vals ? b.y + 22 : b.y + CH / 2;
-          const col = (i: number) => b.x + NP + i * CW;
+          const leaf = isLeaf(n);
+          const ky = b.y + keyDy(n);
+          const kw = keyW(b), col = (i: number) => b.x + i * kw;
+          // a leaf cell's walls travel with it, so a split or merge shows which cells go where; an internal node is one grid
+          const walls = (i: number) => (leaf && i ? `M${col(i)},${b.y}v${CH}` : "");
+          const cellH = (leaf ? CH : KR) - 8;
+          const ptrs = ptrCols(n), pw = b.w / ptrs, py = b.y + (KR + CH) / 2;
           const editing = (i: number) => !!typing?.replace && typing.path.join() === b.path.join() && typing.at === i;
           return (
-            <g key={n.id} data-keys={fmt(n)} className={`node${isLeaf(n) ? " leaf" : ""}${born.has(n.id) ? " born" : ""}${bad ? " over" : low ? " under" : ""}${focus === fmt(n) || linkTo === b || dropTo === b ? " focus" : ""}`}>
+            <g key={n.id} data-keys={fmt(n)} className={`node${leaf ? " leaf" : ""}${born.has(n.id) ? " born" : ""}${bad ? " over" : low ? " under" : ""}${focus === fmt(n) || linkTo === b || dropTo === b ? " focus" : ""}`}>
               <rect className="box" x={b.x} y={b.y} width={b.w} height={CH} rx={8} />
+              {n.keys.length > 0 && <path className="div" d={`M${b.x},${b.y + KR}h${b.w}${leaf ? "" : [...n.keys.slice(1).map((_, i) => `M${col(i + 1)},${b.y}v${KR}`), ...Array.from({ length: ptrs - 1 }, (_, j) => `M${b.x + (j + 1) * pw},${b.y + KR}V${b.y + CH}`)].join("")}`} />}
+              {/* pointer columns: past keys + 1 is one too many, with no child is one missing */}
+              {!leaf && Array.from({ length: ptrs }, (_, j) => (
+                <rect
+                  key={`p${j}`} className={`pcell${j > n.keys.length ? " extra" : j >= n.children.length ? " missing" : ""}${picked(b, j, true)}${edit && j < n.children.length ? " click" : ""}`}
+                  x={b.x + j * pw + 2} y={b.y + KR + 2} width={pw - 4} height={CH - KR - 4} rx={4}
+                  onClick={() => edit && j < n.children.length && toggle(b.path, j, true)} />
+              ))}
+              {n.children.map((c, i) => (
+                <g key={c.id} className="ptr-dot"><line className="edge" x1={ptrX(b, i)} y1={py} x2={ptrX(b, i)} y2={b.y + CH} /><circle cx={ptrX(b, i)} cy={py} r={3.5} /></g>
+              ))}
               {cells.has(n.id) && <rect className="seam" x={b.x} y={b.y} width={b.w} height={CH} rx={8} opacity={seam} />}
               {n.keys.length === 0 && (
                 <g className={edit ? "cell click" : "cell"} onClick={() => edit && setTyping({ path: b.path, at: 0, replace: false })}>
-                  <rect className="hit" x={b.x + 2} y={b.y + 4} width={b.w - 4} height={CH - 8} rx={5} />
-                  <text className="k" x={b.x + b.w / 2} y={b.y + CH / 2}>∅</text>
+                  <rect className="hit" x={b.x + 2} y={b.y + 4} width={b.w - 4} height={cellH} rx={5} />
+                  <text className="k" x={b.x + b.w / 2} y={leaf ? b.y + CH / 2 : ky}>∅</text>
                 </g>
               )}
               {n.keys.map((k, i) => Number.isNaN(k) ? (
-                <g key={i} className={lift && dropTo === b ? "cell slot" : "cell typing"}><rect className="hit" x={col(i) + 2} y={b.y + 4} width={CW - 4} height={CH - 8} rx={5} /></g>
+                <g key={i} className={lift && dropTo === b ? "cell slot" : "cell typing"}><path className="div" d={walls(i)} /><rect className="hit" x={col(i) + 2} y={b.y + 4} width={kw - 4} height={cellH} rx={5} /></g>
               ) : (
                 <g
-                  key={i} className={`${edit ? (editing(i) ? "cell typing" : "cell grab") : "cell"}${fly.get(n.id)?.[i]?.away ? " fly" : ""}`}
+                  key={i} className={`${edit ? (editing(i) ? "cell typing" : "cell grab") : "cell"}${fly.get(n.id)?.[i]?.away ? " fly" : ""}${picked(b, i)}`}
                   transform={fly.get(n.id)?.[i] && `translate(${fly.get(n.id)![i].dx} ${fly.get(n.id)![i].dy})`}
                   onPointerDown={(e) => grab(e, "key", b.path, i)} onDoubleClick={() => edit && setTyping({ path: b.path, at: i, replace: true })}>
-                  <rect className="hit" x={col(i) + 2} y={b.y + 4} width={CW - 4} height={CH - 8} rx={5} />
-                  <text className="k" x={col(i) + CW / 2} y={ky}>{k}</text>
-                  {vals && <text className="v" x={col(i) + CW / 2} y={b.y + 42}>v{k}</text>}
+                  <path className="div" d={walls(i)} />
+                  {/* a key that changed nodes glows while it moves, fading as it lands */}
+                  <rect className="hit" x={col(i) + 2} y={b.y + 4} width={kw - 4} height={cellH} rx={5} style={fly.get(n.id)?.[i]?.away ? { opacity: glow } : undefined} />
+                  <text className="k" x={col(i) + kw / 2} y={ky}>{k}</text>
+                  {picked(b, i).includes("up") && <text className="up-arrow" x={col(i) + kw / 2} y={b.y - 11}>↑</text>}
+                  {vals && <text className="v" x={col(i) + kw / 2} y={leaf ? b.y + (KR + CH) / 2 : b.y + 25}>v{k}</text>}
                   {edit && (
                     <g className="x" onPointerDown={(e) => e.stopPropagation()} onClick={() => edit((r) => manual.deleteKey(r, b.path, i), { type: "delete", key: k })}>
                       <title>Remove {k}</title>
@@ -442,9 +522,9 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
                 n.keys.concat(NaN).map((_, j) => (
                   <g key={`g${j}`} className="gap" onClick={() => setTyping({ path: b.path, at: j, replace: false })}>
                     <title>Add a key here</title>
-                    <rect x={col(j) - 8} y={b.y + 6} width={16} height={CH - 12} />
-                    <circle cx={col(j)} cy={b.y + CH / 2} r={8} />
-                    <IconPlus size={12} x={col(j) - 6} y={b.y + CH / 2 - 6} />
+                    <rect x={col(j) - 8} y={b.y + 2} width={16} height={KR - 4} />
+                    <circle cx={col(j)} cy={b.y + KR / 2} r={8} />
+                    <IconPlus size={12} x={col(j) - 6} y={b.y + KR / 2 - 6} />
                   </g>
                 ))}
               {edit && plus && isLeaf(n) && (
@@ -471,6 +551,9 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
           {mv.label}
         </div>
       )}
+      {cutBox && (
+        <button type="button" className="split" style={{ left: cutBox.x + cutBox.w / 2, top: cutBox.y + CH + 10 }} onClick={split}>Split</button>
+      )}
       {tb && typing && (
         <input
           autoFocus
@@ -478,7 +561,7 @@ function TreeView({ root, cfg, edit, say, focus, noAdd }: { root: Node; cfg: Cfg
           aria-label={typing.replace ? "Change key" : "New key"}
           inputMode="decimal"
           // sits in the key row of its column: one node box, the column only gets an underline
-          style={{ left: tb.x + NP + typing.at * CW + 8, top: (!plus || isLeaf(tb.node) ? tb.y + 22 : tb.y + CH / 2) - 13, width: CW - 16, height: 26 }}
+          style={{ left: tb.x + typing.at * keyW(tb) + 8, top: tb.y + keyDy(tb.node) - 13, width: keyW(tb) - 16, height: 26 }}
           defaultValue={typing.replace ? String(tb.node.keys[typing.at]) : ""}
           onFocus={(e) => e.currentTarget.select()}
           onKeyDown={(e) => {
@@ -579,6 +662,7 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
   const [undo, setUndo] = useState<Node[]>([]);
   const [redo, setRedo] = useState<Node[]>([]);
   const [msg, setMsg] = useState("");
+  const [splitNote, setSplitNote] = useState<string | null>(null); // what the split picked in the tree would do
   const [hint, setHint] = useState(false);
   const [showSol, setShowSol] = useState(false);
   const [focus, setFocus] = useState<string | null>(null);
@@ -724,7 +808,7 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
 
       <div className={showSol && op ? "body with-sol" : "body"}>
         <main>
-          <TreeView root={work} cfg={cfg} edit={edit} say={setMsg} focus={focus} noAdd={!!op} />
+          <TreeView root={work} cfg={cfg} edit={edit} say={setMsg} focus={focus} noAdd={!!op} onSplit={setSplitNote} />
         </main>
         {/* left: the tree, the task panel below it. right half: the solution, when open */}
         {showSol && op && <Solution key={`${op.type}${op.key}`} base={base} vs={vs} pick={pos?.variant ?? 0} cfg={cfg} task={`${verb(op)} [${op.key}]`} onClose={() => setShowSol(false)} />}
@@ -741,6 +825,7 @@ function Trainer({ kind }: { kind: Cfg["kind"] }) {
               {op && pos && (pos.last
                 ? <li className="log-line"><IconCheck color="var(--ok)" /><span><Refs text={pos.last} focus={setFocus} /></span></li>
                 : <li className="log-line"><IconArrowRight color="var(--muted)" /><span>Do the first step of the algorithm on the tree.</span></li>)}
+              {splitNote && <li className="log-line"><IconArrowRight color="var(--accent)" /><span><Refs text={splitNote} focus={setFocus} /></span></li>}
               {problems.map((e, i) => <li key={i} className="log-line"><IconX color="var(--bad)" /><span><Refs text={e} focus={setFocus} /></span></li>)}
               {next && (
                 <li className="log-line next">
