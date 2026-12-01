@@ -179,7 +179,8 @@ function useEased(v: number, snap = false) {
 }
 
 /**
- * What dropping a dragged key does: onto another node = move it there (any node, any slot: the live check shows what breaks),
+ * What dropping a dragged key does: onto the sibling next to it, from the near end = lend it (same as sideways),
+ * onto another node = move it there (any node, any slot: the live check shows what breaks),
  * else up = nothing (to split, click a key or a pointer, then Split: a drag up was too close to a move into the parent),
  * down = merge the two children next to it, sideways = lend it to the sibling.
  */
@@ -187,8 +188,13 @@ function keyMove(d: Drag, root: Node, cfg: Cfg): { label: string; run?: (r: Node
   const dx = d.x - d.x0, dy = d.y - d.y0;
   if (Math.hypot(dx, dy) < 24) return null;
   const n = nodeAt(root, d.path), key = n.keys[d.k];
+  const parent = d.path.slice(0, -1), i = d.path[d.path.length - 1];
   const over = d.over;
   if (over) {
+    // the sibling right next to it sits flush against it, so a sideways drag always lands on it: treat that as the loan
+    const side = over.path.length === d.path.length && over.path.slice(0, -1).join() === parent.join() ? over.path[over.path.length - 1] - i : 0;
+    if ((side === 1 || side === -1) && n.keys.length > 1 && d.k === (side < 0 ? 0 : n.keys.length - 1))
+      return { label: `lend ${key} to ${fmt(nodeAt(root, over.path))}`, run: (r) => manual.borrow(r, over.path, side < 0 ? 1 : -1, cfg.kind) };
     return { label: `move ${key} into ${fmt(nodeAt(root, over.path))}`, run: (r) => manual.move(r, d.path, d.k, over.path, over.at) };
   }
   if (Math.abs(dy) >= Math.abs(dx)) {
@@ -198,13 +204,14 @@ function keyMove(d: Drag, root: Node, cfg: Cfg): { label: string; run?: (r: Node
   }
   const dir = dx < 0 ? -1 : 1;
   if (!d.path.length) return { label: "the root has no siblings" };
-  const parent = d.path.slice(0, -1), i = d.path[d.path.length - 1];
   const sib = nodeAt(root, parent).children[i + dir];
+  // the first or last child: the node next to it on screen hangs off another parent
+  if (!sib) return { label: `no ${dir < 0 ? "left" : "right"} sibling under the same parent` };
   // a middle key can't rotate through the parent: it goes straight into the sibling's near end
-  if (sib && d.k !== (dir < 0 ? 0 : n.keys.length - 1))
+  if (d.k !== (dir < 0 ? 0 : n.keys.length - 1))
     return { label: `move ${key} into ${fmt(sib)}`, run: (r) => manual.move(r, d.path, d.k, [...parent, i + dir], dir < 0 ? sib.keys.length : 0) };
   // moving a node's only key out empties it: that is a merge with the neighbor, not a loan
-  if (n.keys.length === 1 && nodeAt(root, parent).children[i + dir])
+  if (n.keys.length === 1)
     return { label: `merge with the ${dir < 0 ? "left" : "right"} sibling`, run: (r) => manual.merge(r, parent, dir < 0 ? i - 1 : i, cfg.kind) };
   const to = [...parent, i + dir];
   return { label: `lend ${key} to the ${dir < 0 ? "left" : "right"} sibling`, run: (r) => manual.borrow(r, to, dir < 0 ? 1 : -1, cfg.kind) };
